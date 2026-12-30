@@ -1,0 +1,253 @@
+use std::sync::{Arc, Mutex};
+
+use super::*;
+
+/// Behaves like the CA0132 driver where it matters: selecting a driver preset
+/// changes what is played but not the bands, and repeated values are ignored.
+#[derive(Clone)]
+struct FakeCard {
+    info: CardInfo,
+    controls: Arc<Mutex<Vec<RawControl>>>,
+    /// Gain per band the "hardware" plays.
+    playing: Arc<Mutex<[i64; 10]>>,
+}
+
+const ROCK: [i64; 10] = [23, 23, 25, 26, 23, 23, 24, 24, 28, 28];
+const PRESET: &str = "FX: Equalizer Preset Switch";
+
+fn control(name: &str, kind: Kind, values: &[i64]) -> RawControl {
+    RawControl {
+        key: ControlKey::mixer(name),
+        kind,
+        values: values.to_vec(),
+        writable: true,
+        db_range: None,
+    }
+}
+
+fn range(min: i64, max: i64) -> Kind {
+    Kind::Range { min, max, step: 1 }
+}
+
+fn choice(items: &[&str]) -> Kind {
+    Kind::Choice {
+        items: items.iter().map(|item| item.to_string()).collect(),
+    }
+}
+
+impl FakeCard {
+    fn ae5() -> Self {
+        let mut controls = vec![
+            control("Front Playback Volume", range(0, 99), &[89, 89]),
+            control("Wedge Angle Capture Volume", range(20, 180), &[10]),
+            control(
+                "AE-5: Headphone Gain",
+                choice(&["Low", "Medium", "High"]),
+                &[0],
+            ),
+            control(PRESET, choice(&["Flat", "Rock"]), &[0]),
+            control("Something: new", Kind::Toggle, &[0]),
+        ];
+        controls.extend(
+            (0..10).map(|i| control(&format!("EQ Band{i} Playback Volume"), range(0, 48), &[24])),
+        );
+        let mut jack = control("Headphone Jack", Kind::Toggle, &[1]);
+        jack.key.interface = Interface::Card;
+        jack.writable = false;
+        controls.push(jack);
+        Self {
+            info: CardInfo {
+                id: "Creative".into(),
+                name: "HDA Creative".into(),
+                components: "HDA:11020011,11020191,00100918".into(),
+            },
+            controls: Arc::new(Mutex::new(controls)),
+            playing: Arc::new(Mutex::new([24; 10])),
+        }
+    }
+
+    fn mixer(&self) -> Mixer {
+        Mixer::new(Box::new(self.clone()))
+    }
+
+    fn values(&self, name: &str) -> Vec<i64> {
+        self.control(&ControlKey::mixer(name)).unwrap().values
+    }
+}
+
+impl Card for FakeCard {
+    fn info(&self) -> &CardInfo {
+        &self.info
+    }
+
+    fn controls(&self) -> Result<Vec<RawControl>> {
+        Ok(self.controls.lock().unwrap().clone())
+    }
+
+    fn control(&self, key: &ControlKey) -> Result<RawControl> {
+        self.controls()?
+            .into_iter()
+            .find(|control| control.key == *key)
+            .ok_or_else(|| Error::NoSuchControl(key.name.clone()))
+    }
+
+    fn write(&self, key: &ControlKey, values: &[i64]) -> Result<()> {
+        let mut controls = self.controls.lock().unwrap();
+        let control = controls.iter_mut().find(|c| c.key == *key).unwrap();
+        if key.name == PRESET {
+            *self.playing.lock().unwrap() = if values == [1] { ROCK } else { [24; 10] };
+        } else if control.values == values {
+            return Ok(());
+        } else if let Some(rest) = key.name.strip_prefix("EQ Band") {
+            let band: usize = rest[..1].parse().unwrap();
+            self.playing.lock().unwrap()[band] = values[0];
+        }
+        control.values = values.to_vec();
+        Ok(())
+    }
+}
+
+fn section<'a>(snapshot: &'a Snapshot, id: &str) -> &'a SectionView {
+    snapshot.sections.iter().find(|s| s.id == id).unwrap()
+}
+
+#[test]
+fn known_card_gets_its_name_and_sections() {
+    let snapshot = FakeCard::ae5().mixer().snapshot().unwrap();
+    assert!(snapshot.known);
+    assert_eq!(snapshot.card.name, "Sound BlasterX AE-5 Plus");
+    let gain = &section(&snapshot, "playback").groups[0].features[0];
+    assert_eq!(gain.id, "headphone.gain");
+    assert!(gain.confirm_increase);
+}
+
+#[test]
+fn undescribed_controls_are_advanced_and_driver_presets_hidden() {
+    let snapshot = FakeCard::ae5().mixer().snapshot().unwrap();
+    let ids: Vec<_> = section(&snapshot, "advanced")
+        .groups
+        .iter()
+        .flat_map(|group| group.features.iter().map(|feature| feature.id.as_str()))
+        .collect();
+    assert_eq!(
+        ids,
+        ["raw:mixer:0:Something: new", "raw:card:0:Headphone Jack"]
+    );
+}
+
+#[test]
+fn unknown_card_still_shows_every_control() {
+    let mut card = FakeCard::ae5();
+    card.info.components = "HDA:10ec0892,1458a182,00100302".into();
+    let snapshot = card.mixer().snapshot().unwrap();
+    assert!(!snapshot.known);
+    assert!(snapshot.equalizer.is_none());
+    let count: usize = snapshot.sections[0]
+        .groups
+        .iter()
+        .map(|g| g.features.len())
+        .sum();
+    assert_eq!((snapshot.sections.len(), count), (1, 16));
+}
+
+#[test]
+fn values_are_clamped_checked_and_spread_over_channels() {
+    let card = FakeCard::ae5();
+    let mixer = card.mixer();
+    mixer.set("front.volume", &[500]).unwrap();
+    assert_eq!(card.values("Front Playback Volume"), [99, 99]);
+    mixer.set("front.volume", &[10, 20]).unwrap();
+    assert_eq!(card.values("Front Playback Volume"), [10, 20]);
+    // Below the range the driver would read outside of its lookup table.
+    mixer.set("focus.angle", &[10]).unwrap();
+    assert_eq!(card.values("Wedge Angle Capture Volume"), [20]);
+
+    assert!(matches!(
+        mixer.set("headphone.gain", &[3]),
+        Err(Error::InvalidValue { .. })
+    ));
+    assert!(matches!(
+        mixer.set("front.volume", &[]),
+        Err(Error::InvalidValue { .. })
+    ));
+    assert!(matches!(
+        mixer.set("nonsense", &[1]),
+        Err(Error::NoSuchControl(_))
+    ));
+    assert!(matches!(
+        mixer.set("raw:card:0:Headphone Jack", &[0]),
+        Err(Error::ReadOnly(_))
+    ));
+}
+
+#[test]
+fn raw_ids_work_with_colons_in_the_name() {
+    let card = FakeCard::ae5();
+    card.mixer()
+        .set("raw:mixer:0:Something: new", &[1])
+        .unwrap();
+    assert_eq!(card.values("Something: new"), [1]);
+}
+
+#[test]
+fn every_preset_is_played_and_recognized() {
+    let card = FakeCard::ae5();
+    let mixer = card.mixer();
+    let equalizer = mixer.equalizer().unwrap();
+    for (name, gains) in equalizer.presets {
+        mixer.apply_equalizer_preset(name).unwrap();
+        let playing: Vec<_> = card
+            .playing
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|v| v - 24)
+            .collect();
+        assert_eq!(playing, *gains, "{name}");
+        let view = mixer.snapshot().unwrap().equalizer.unwrap();
+        assert_eq!(view.active.as_deref(), Some(*name));
+    }
+    assert!(mixer.apply_equalizer_preset("Nope").is_err());
+}
+
+#[test]
+fn flat_really_is_flat_after_a_driver_preset() {
+    let card = FakeCard::ae5();
+    // Another program picks "Rock": the bands still claim 0 dB.
+    card.write(&ControlKey::mixer(PRESET), &[1]).unwrap();
+    assert_eq!(*card.playing.lock().unwrap(), ROCK);
+    card.mixer().apply_equalizer_preset("Flat").unwrap();
+    assert_eq!(*card.playing.lock().unwrap(), [24; 10]);
+}
+
+#[test]
+fn moving_a_band_after_a_driver_preset_plays_what_the_bands_say() {
+    let card = FakeCard::ae5();
+    let mixer = card.mixer();
+    mixer.set("eq.band9", &[30]).unwrap();
+    card.write(&ControlKey::mixer(PRESET), &[1]).unwrap();
+    mixer.set("eq.band0", &[26]).unwrap();
+    let mut expected = [24; 10];
+    (expected[0], expected[9]) = (26, 30);
+    assert_eq!(*card.playing.lock().unwrap(), expected);
+    assert_eq!(card.values(PRESET), [0]);
+}
+
+#[test]
+fn catalog_ids_and_controls_are_unique() {
+    let mixer = FakeCard::ae5().mixer();
+    let catalog = mixer.catalog.unwrap();
+    for (group, feature) in catalog.requires {
+        assert!(catalog.feature(feature).is_some(), "{feature}");
+        let mut groups = catalog.sections.iter().flat_map(|s| s.groups);
+        assert!(groups.any(|g| g.id == *group), "{group}");
+    }
+    let mut ids: Vec<_> = catalog.features().map(|f| f.id).collect();
+    let mut controls: Vec<_> = catalog.features().map(|f| f.control).collect();
+    let count = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    controls.sort_unstable();
+    controls.dedup();
+    assert_eq!((ids.len(), controls.len()), (count, count));
+}
