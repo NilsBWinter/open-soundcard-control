@@ -1,0 +1,15 @@
+[package]
+name = "open-soundcard-control"
+description = "Control panel for sound cards on Linux and Windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+soundcard-core = { path = "../crates/core" }
+tauri = "2"

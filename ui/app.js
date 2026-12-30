@@ -1,0 +1,351 @@
+// The page is built from the snapshot the Rust side sends. There is nothing
+// card-specific here: sections, groups and features all come from the catalog.
+
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+
+const $ = (id) => document.getElementById(id);
+
+/** Creates an element; `on*` props are listeners, others are attributes. */
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key in node && typeof value !== "string") node[key] = value;
+    else if (value != null) node.setAttribute(key, value);
+  }
+  node.append(...children.filter((child) => child != null));
+  return node;
+}
+
+let snapshot = null;
+let sectionId = null;
+/** Updates the controls on the page from the snapshot, by feature id. */
+let updaters = new Map();
+/** Stereo features whose channels are shown separately. */
+const unlinked = new Set();
+
+// ---------------------------------------------------------------- values
+
+const tidy = (text) => text.replace(/\s+/g, " ").trim();
+const clamp = (value, { min, max }) => Math.min(max, Math.max(min, value));
+
+function format(feature, value) {
+  const { min, max } = feature.kind;
+  value = clamp(value, feature.kind);
+  if (feature.db_range) {
+    const [low, high] = feature.db_range;
+    const db = low + ((value - min) / (max - min)) * (high - low);
+    const digits = Number.isInteger((high - low) / (max - min)) ? 0 : 1;
+    return `${db > 0 ? "+" : ""}${db.toFixed(digits)} dB`;
+  }
+  switch (feature.unit) {
+    case "percent": return `${value} %`;
+    case "tenhertz": return `${value * 10} Hz`;
+    case "degrees": return `${value}°`;
+    default: return String(value);
+  }
+}
+
+function features() {
+  return snapshot.sections.flatMap((s) => s.groups).flatMap((g) => g.features);
+}
+const feature = (id) => features().find((f) => f.id === id);
+
+// ------------------------------------------------------------ talking to Rust
+
+function showError(error) {
+  $("error").textContent = error ? String(error) : "";
+  $("error").hidden = !error;
+}
+
+/** Newest unsent value per feature: a dragged slider sends only the latest. */
+const pending = new Map();
+let sending = false;
+
+function send(id, values) {
+  pending.set(id, () => invoke("set_feature", { id, values }));
+  flush();
+}
+
+async function flush() {
+  if (sending) return;
+  sending = true;
+  while (pending.size) {
+    const [id, call] = pending.entries().next().value;
+    pending.delete(id);
+    try {
+      const result = await call();
+      showError(null);
+      if (!pending.size) accept(result);
+    } catch (error) {
+      showError(error);
+      // Show what the card really has, not what was asked for.
+      if (snapshot) accept(snapshot);
+    }
+  }
+  sending = false;
+}
+
+/** The page's structure; when it changes, updating in place is not enough. */
+const shape = (s) =>
+  JSON.stringify([s.card.id, s.sections.map((x) => x.groups.map((g) => g.features.map((f) => f.id)))]);
+
+function accept(next) {
+  const rebuild = !snapshot || shape(snapshot) !== shape(next);
+  snapshot = next;
+  if (rebuild) render();
+  else for (const update of updaters.values()) update();
+}
+
+// ---------------------------------------------------------------- controls
+
+function toggle(f, label) {
+  const input = el("input", {
+    type: "checkbox",
+    class: "switch",
+    role: "switch",
+    "aria-label": label,
+    disabled: !f.writable,
+    onchange: () => send(f.id, [input.checked ? 1 : 0]),
+  });
+  updaters.set(f.id, () => {
+    input.checked = feature(f.id).values.some((value) => value !== 0);
+  });
+  return input;
+}
+
+function slider(f, channel, label) {
+  const { min, max, step } = f.kind;
+  const input = el("input", {
+    type: "range", min: `${min}`, max: `${max}`, step: `${step}`,
+    "aria-label": label,
+    disabled: !f.writable,
+    oninput: () => {
+      const values = [...feature(f.id).values];
+      if (channel == null) values.fill(input.valueAsNumber);
+      else values[channel] = input.valueAsNumber;
+      feature(f.id).values = values;
+      for (const update of updaters.values()) update();
+      send(f.id, values);
+    },
+  });
+  const update = () => {
+    const value = feature(f.id).values[channel ?? 0];
+    input.valueAsNumber = clamp(value, f.kind);
+    input.setAttribute("aria-valuetext", format(f, value));
+  };
+  return { input, update };
+}
+
+function rangeRow(f, label) {
+  const value = el("output");
+  const stereo = f.values.length === 2;
+  const split = stereo && (unlinked.has(f.id) || f.values[0] !== f.values[1]);
+  const sliders = split
+    ? ["Left", "Right"].map((side, channel) => slider(f, channel, `${label} ${side}`))
+    : [slider(f, null, label)];
+
+  updaters.set(f.id, () => {
+    const now = feature(f.id).values;
+    // Another program changed the balance: show both channels.
+    if (stereo && !split && now[0] !== now[1]) return render();
+    sliders.forEach((s) => s.update());
+    value.textContent = (split ? now : [now[0]]).map((v) => format(f, v)).join(" / ");
+  });
+
+  const link = stereo && f.writable
+    ? el("button", {
+        class: "link",
+        onclick: () => {
+          if (split) {
+            unlinked.delete(f.id);
+            const [left, right] = feature(f.id).values;
+            // The quieter side wins, so linking never gets louder.
+            const level = Math.min(left, right);
+            feature(f.id).values = [level, level];
+            if (left !== right) send(f.id, [level, level]);
+          } else {
+            unlinked.add(f.id);
+          }
+          render();
+        },
+      }, split ? "Link left and right" : "Set left and right separately")
+    : null;
+
+  return el("div", { class: "row" },
+    el("div", { class: "head" }, el("span", {}, label), value),
+    ...sliders.map((s, i) =>
+      split ? el("div", { class: "channel" }, el("span", {}, "LR"[i]), s.input) : s.input),
+    link);
+}
+
+async function choose(f, index) {
+  const { items } = f.kind;
+  if (f.confirm_increase && index > feature(f.id).values[0]) {
+    const ok = await confirm(
+      `Raise the ${f.label.toLowerCase()} to ${tidy(items[index])}?`,
+      "This can be much louder. Take your headphones off or turn the volume down first.",
+      "Raise",
+    );
+    if (!ok) return updaters.get(f.id)?.();
+  }
+  send(f.id, [index]);
+}
+
+function choice(f, label) {
+  const items = f.kind.items.map(tidy);
+  if (items.length <= 5) {
+    const buttons = items.map((item, index) =>
+      el("button", { disabled: !f.writable, onclick: () => choose(f, index) }, item));
+    updaters.set(f.id, () =>
+      buttons.forEach((button, index) =>
+        button.setAttribute("aria-pressed", String(index === feature(f.id).values[0]))));
+    return el("div", { class: "choices", role: "group", "aria-label": label }, ...buttons);
+  }
+  const select = el("select", {
+    "aria-label": label,
+    disabled: !f.writable,
+    onchange: () => choose(f, select.selectedIndex),
+  }, ...items.map((item) => el("option", {}, item)));
+  updaters.set(f.id, () => { select.selectedIndex = feature(f.id).values[0]; });
+  return select;
+}
+
+function row(f) {
+  if (f.kind.type === "range") return rangeRow(f, f.label);
+  if (f.kind.type === "toggle") {
+    if (f.writable) return el("div", { class: "row inline" }, el("span", {}, f.label), toggle(f, f.label));
+    const state = el("span", { class: "state" });
+    updaters.set(f.id, () => { state.textContent = feature(f.id).values[0] ? "Connected" : "Not connected"; });
+    return el("div", { class: "row inline" }, el("span", {}, f.label), state);
+  }
+  return el("div", { class: "row" },
+    el("div", { class: "head" }, el("span", {}, f.label)), choice(f, f.label));
+}
+
+// ------------------------------------------------------------------ pages
+
+function group(g) {
+  // A group's "On" toggle belongs next to its title.
+  const main = g.features.find((f) => f.kind.type === "toggle" && f.label === "On");
+  const needs = g.requires && feature(g.requires)
+    ? el("p", { class: "needs" }, `Has no effect while “${groupOf(g.requires).label}” is off.`)
+    : null;
+  const node = el("section", { class: "group" },
+    el("header", {}, el("h2", {}, g.label), main ? toggle(main, g.label) : null),
+    g.help ? el("p", { class: "help" }, g.help) : null,
+    needs,
+    el("div", { class: "body" }, ...g.features.filter((f) => f !== main).map(row)));
+  updaters.set(`group:${g.id}`, () => {
+    const blocked = needs != null && !feature(g.requires).values[0];
+    if (needs) needs.hidden = !blocked;
+    node.classList.toggle("idle", blocked || (main != null && !feature(main.id).values[0]));
+  });
+  return node;
+}
+
+const groupOf = (id) =>
+  snapshot.sections.flatMap((s) => s.groups).find((g) => g.features.some((f) => f.id === id));
+
+function equalizer(g) {
+  const { bands, presets } = snapshot.equalizer;
+  const buttons = presets.map((name) =>
+    el("button", {
+      onclick: () => {
+        pending.set("equalizer-preset", () => invoke("apply_equalizer_preset", { name }));
+        flush();
+      },
+    }, name));
+  updaters.set("equalizer-presets", () =>
+    buttons.forEach((button, index) =>
+      button.setAttribute("aria-pressed", String(presets[index] === snapshot.equalizer.active))));
+
+  const columns = bands.map((id) => {
+    const f = feature(id);
+    const value = el("output");
+    const { input, update } = slider(f, null, `${f.label} Hz`);
+    updaters.set(id, () => {
+      update();
+      value.textContent = format(f, feature(id).values[0]).replace(" dB", "");
+    });
+    return el("div", { class: "band" }, value,
+      el("div", { class: "fader" }, input), el("span", {}, f.label));
+  });
+
+  return el("section", { class: "group wide" },
+    el("header", {}, el("h2", {}, "Presets")),
+    el("div", { class: "choices presets", role: "group", "aria-label": "Presets" }, ...buttons),
+    el("div", { class: "bands" }, ...columns),
+    el("p", { class: "help" }, "Gain in dB per frequency in Hz."));
+}
+
+function render() {
+  updaters = new Map();
+  const section = snapshot.sections.find((s) => s.id === sectionId) ?? snapshot.sections[0];
+  sectionId = section?.id;
+  $("sections").replaceChildren(...snapshot.sections.map((s) =>
+    el("button", {
+      "aria-current": s === section ? "page" : null,
+      onclick: () => { sectionId = s.id; render(); $("sections").querySelector("[aria-current]").focus(); },
+    }, s.label)));
+  $("title").textContent = section?.label ?? "";
+  const isBands = (g) => snapshot.equalizer && g.features.some((f) => f.id === snapshot.equalizer.bands[0]);
+  $("content").replaceChildren(el("div", { class: "groups" },
+    ...(section?.groups ?? []).map((g) => (isBands(g) ? equalizer(g) : group(g)))));
+  for (const update of [...updaters.values()]) update();
+}
+
+function confirm(title, text, ok) {
+  const dialog = $("confirm");
+  $("confirm-title").textContent = title;
+  $("confirm-text").textContent = text;
+  $("confirm-ok").textContent = ok;
+  dialog.returnValue = "cancel";
+  dialog.showModal();
+  return new Promise((resolve) =>
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true }));
+}
+
+function showEmpty(title, text) {
+  snapshot = null;
+  updaters = new Map();
+  $("sections").replaceChildren();
+  $("title").textContent = title;
+  $("content").replaceChildren(
+    el("p", { class: "empty" }, text),
+    el("div", { class: "row choices" }, el("button", { onclick: start }, "Look again")));
+}
+
+async function open(id) {
+  try {
+    showError(null);
+    pending.clear();
+    snapshot = null;
+    accept(await invoke("open_card", { id }));
+  } catch (error) {
+    showEmpty("Card not available", String(error));
+  }
+}
+
+async function start() {
+  try {
+    const cards = await invoke("list_cards");
+    $("cards").replaceChildren(...cards.map((card) => el("option", { value: card.id }, card.name)));
+    $("cards").disabled = !cards.length;
+    if (cards.length) await open(cards[0].id);
+    else showEmpty("No sound card found", navigator.userAgent.includes("Windows")
+      ? "This version cannot control sound cards on Windows yet. That is the next step."
+      : "Check that the card is installed and that its driver is loaded.");
+  } catch (error) {
+    showEmpty("Could not list the sound cards", String(error));
+  }
+}
+
+$("cards").addEventListener("change", () => open($("cards").value));
+listen("changed", ({ payload }) => {
+  // Ignore news while the user's own changes are still on their way.
+  if (snapshot && !sending && payload.card.id === snapshot.card.id) accept(payload);
+});
+listen("card-lost", ({ payload }) => showEmpty("The sound card is gone", payload));
+start();
