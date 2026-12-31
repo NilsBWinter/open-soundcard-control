@@ -112,9 +112,37 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
   LocalServer32. A 64-bit process gets `0x80040154` (class not registered). So **the Windows app is built
   32-bit** (`i686-pc-windows-msvc`), like sbz-switch. A 32-bit helper process would be the alternative if a
   64-bit app is ever needed.
-- **Still open** (next report): which features and parameters exist, how long listing and refreshing take,
-  and what the attributes mean.
-- The user tests on the same PC via dual boot: each test costs a reboot, so collect everything at once.
+- **Second report (2026-12-31, v0.2.1):** connect 14 ms, list 105 controls 15 ms, refresh 15 ms. Features and
+  ids are in `catalog/soundcore.rs`. Attribute `0x1` = not a setting (lists, actions, internal state), `0x3` =
+  live status: both read-only. SoundCore has no volumes: master and recording level need the Windows endpoint
+  volume (open). Choice names (headphone gain 0..4, DAC filter 0..10, output, Smart Volume mode, speaker
+  setup bitmask, equalizer "Active Preset") sit in type-5 `Enum*` blobs we cannot read yet; until mapped
+  (by changing them in Sound Blaster Command and running `examples/watch.rs`), they stay under "Advanced".
+- **Watched while using Sound Blaster Command (2026-12-31):** `SelectOutput` (16777217.15) 0 = headphones,
+  1 = speakers. On every output switch SB Command loads a stored profile per output (SpeakerConfig, effect
+  levels, effect switches, DTS, HPLoadSelect, HPOutputSelect). SpeakerConfig: headphones `0x80000000` (or
+  `0x90000000`), the user's 5.1 speakers `258111` with PhysicalSpeakerConfig `63`. X-Bass exists only with
+  headphones, Bass Management only with speakers. Scout Mode on: SB Command turns all effects and the EQ off
+  (and back). `THXMasterControl LastState` = bitmask of the effects that are on (1 surround, 2 Dialog+,
+  4 Smart Volume, 8 Crystalizer, 16 X-Bass). SB Command does not re-read DTS/DDL from the driver; our writes
+  do reach it. `HPJackMuteSpeaker` is not offered in SB Command. Our EQ writes show up in SB Command's bands,
+  but its preset names differ from the Linux ones.
+- **Sound Blaster Command files** (3.5.10): factory data in `%ProgramData%\Creative\SBCommand\Product\<product>\`
+  (`Presets\EQ`, `Profiles`, `PresetConfig.json` with voice changer presets, `SpeakerEqConfigs` with 33
+  headphone models), the user's copy in `%LOCALAPPDATA%\Creative\<id>\Product\<product>\`. All JSON, settings per
+  output ("Speaker"/"Headphone", or Type 0/1 in profiles), levels 0..1 as in the driver. Profile names are
+  localized; EQ presets have an empty Name and borrow the profile's. `sbcommand.rs` reads the EQ presets at runtime
+  (user's copy first); **never copy Creative's data into the repo** (user decision). Profiles: step 3.
+  Tested 2026-12-31: applying them from our app works, and SB Command follows.
+- The driver keeps any float (a band read +10.1 dB; Creative's presets use 2.5); its step is only Creative's
+  slider step. So Windows gains (ranges around 0) get 0.1 steps, and presets are applied in dB via the scale.
+- Windows catalog is matched by class `CtHdaMgr` + adapter name, because the class is shared by Creative's HDA
+  cards. Control names are `<feature>.<param>`. Windows-only features get their own ids (`level.*`, `delay.*`,
+  `invert.*`, `encoder.*`, `scout.on`, `echo.*`).
+- The user tests on the same PC via dual boot. Since 2026-12-31 Claude also works in the Windows boot, so
+  Windows builds and tests can run locally: `rustup target add i686-pc-windows-msvc`, then
+  `cargo build --target i686-pc-windows-msvc -p open-soundcard-control` (MSVC toolchain present; this
+  worked). On Linux, still collect everything for one reboot.
 
 ## Build & test
 
@@ -135,7 +163,7 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 | 1 | Linux: all AE-5 Plus driver controls in a Tauri app | v0.1.0, user test pending |
 | 2 | Windows backend through ISoundCore | in progress (`feature/windows`) |
 | 2a | Raw SoundCore parameters on "Advanced" + "Save report" (both systems) | v0.2.0, Windows test pending |
-| 2b | Windows catalog: AE-5 Plus pages from the report | open |
+| 2b | Windows catalog: AE-5 Plus pages from the report | in progress (`feature/windows-catalog`); choice names and volumes open |
 | 3 | Profiles and user-defined equalizer presets | open |
 | 4 | User-defined speaker and headphone parameters | open, scope to be discussed |
 | 5 | Remaining parity: tray and hotkeys, Scout Mode, RGB, encoder, direct mode, calibration | open |
@@ -150,3 +178,8 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 - 2026-12-31: v0.1.0 released. Windows starts with a report-first step, because each test costs a reboot.
 - 2026-12-31: Controls carry a `label` and a general `Scale` (dB on ALSA, float ranges on Windows).
 - 2026-12-31: Windows app is 32-bit, because Creative's SoundCore class is registered for 32-bit only.
+- 2026-12-31: Development continues inside Windows too, so Windows builds are checked locally, not only in CI.
+- 2026-12-31: Unknown choice names are mapped, not guessed; until then the control stays under "Advanced".
+  A catalog feature can name the choices of an integer control (`choice(...)`); they also limit writes.
+- 2026-12-31: Sound Blaster Command's presets are read at runtime from its folders, not shipped (user). Applying
+  a preset may lower the preamp but never raises it.
