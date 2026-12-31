@@ -48,7 +48,7 @@ static AE5_PLUS: Catalog = Catalog {
                 Group {
                     id: "output",
                     label: "Output",
-                    help: "The speaker setup and the available effects change with the output.",
+                    help: "The volume and the speaker setup change with the output: the card keeps one of each per output. Effects and equalizer stay as they are, unless Sound Blaster Command is running and loads its own.",
                     features: &[
                         // Seen when switching in Sound Blaster Command, 2026-12-31.
                         choice("output.select", "Output", "16777217.15", &["Headphones", "Speakers"]),

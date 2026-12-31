@@ -5,18 +5,22 @@ An open control panel for sound cards, for Linux and Windows. It aims to cover w
 
 | | Linux (ALSA) | Windows |
 |---|---|---|
-| Sound BlasterX AE-5 Plus | works, tested | first test version |
-| Sound BlasterX AE-5 | should work, untested | planned |
-| Other cards | basic: all driver controls on the "Advanced" page | planned |
+| Sound BlasterX AE-5 Plus | works, tested | works, tested |
+| Sound BlasterX AE-5 | should work, untested | basic: all driver settings on the "Advanced" page |
+| Other cards | basic: all driver controls on the "Advanced" page | Creative cards: as above |
 
-On Windows the app is a first test version: with Creative's driver installed it lists every
-setting the driver offers on the "Advanced" page. "Save report" writes all of them to a text file,
-which helps to build proper pages for each card. The Windows installer is 32-bit (x86), because
-Creative's driver can only be used by 32-bit programs.
+What works on the AE-5 Plus on Linux: output and headphone gain, DAC filter, Surround,
+Crystalizer, Bass, Smart Volume, Dialog+, 10-band equalizer with presets, speaker setup with bass
+redirection and levels, and recording with microphone effects.
 
-What works on the AE-5 Plus: output and headphone gain, DAC filter, Surround, Crystalizer, Bass,
-Smart Volume, Dialog+, 10-band equalizer with presets, speaker setup with bass redirection and
-levels, and recording with microphone effects.
+On Windows, with Creative's driver installed: output switch, volume, DAC filter, Surround,
+Crystalizer, Bass, Smart Volume with its modes, Dialog+, Scout Mode, DTS and Dolby Digital Live
+encoding, 10-band equalizer with preamp, bass redirection, per-speaker level, delay and polarity,
+and recording (What U Hear, microphone level and CrystalVoice effects). If Sound Blaster Command is
+installed, its equalizer presets are offered too; they are read from its folders, not shipped
+with this app. The Windows installer is 32-bit (x86), because Creative's driver can only be used
+by 32-bit programs. "Save report" writes every setting the driver offers to a text file, which
+helps to support more cards.
 
 ## Build
 

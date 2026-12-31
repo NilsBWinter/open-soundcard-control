@@ -77,18 +77,18 @@ with `amixer -c N contents`, add a table in `catalog/`, extend `catalog::find`, 
 
 ## Sound Blaster Command parity
 
-| Feature | Linux | Notes |
-|---|---|---|
-| Output switch, headphone gain, DAC filter | done | |
-| SBX effects, 10-band equalizer, factory presets | done | |
-| Speaker setup, bass redirection, levels | done | |
-| Recording, CrystalVoice effects, voice changer, What U Hear | done | |
-| Profiles (save, switch, import, export) | open | step 3 |
-| Scout Mode, hotkeys | open | nothing in the driver for Scout Mode; maybe an equalizer/surround profile |
-| Dolby Digital Live / DTS encoding | open | not in the driver; on Linux possibly the ALSA a52 plugin |
-| Speaker calibration (distance) | open | not exposed by the driver; needs research |
-| Direct mode | open | not exposed by the driver; needs research |
-| RGB lighting | open | see below |
+| Feature | Linux | Windows | Notes |
+|---|---|---|---|
+| Output switch, headphone gain, DAC filter | done | done | Windows "headphone gain" = endpoint volume |
+| SBX effects, 10-band equalizer, factory presets | done | done | Windows: SB Command's presets if installed |
+| Speaker setup, bass redirection, levels | done | bass redirection, levels | Windows speaker setup (bitmask) open |
+| Recording, CrystalVoice effects, voice changer, What U Hear | done | done | Windows voice changer: parameters, no presets yet |
+| Profiles (save, switch, import, export) | open | open | step 3; SB Command keeps settings per output |
+| Scout Mode, hotkeys | open | Scout Mode done | Linux: nothing in the driver for Scout Mode |
+| Dolby Digital Live / DTS encoding | open | done | Linux: not in the driver; possibly the ALSA a52 plugin |
+| Speaker calibration (distance) | open | done (level, delay, polarity) | Linux: not exposed by the driver |
+| Direct mode | open | open | needs research on both |
+| RGB lighting | open | open | see below |
 
 **RGB:** 5 APA102 LEDs on the card via a GPIO register in PCI BAR2 (offset `0x320`), which needs root; the
 external strip needs a patched driver. Details: OpenRGB merge request !3658, closed without merging.
@@ -146,6 +146,10 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
   a click on the selected item moves nothing, so the log alone is ambiguous). SB Command shows changes of it
   live. Creative's own type list in
   `SndCrUSB.DLL` (None, FastRolloff, SlowRolloff, MinimumPhase, …) is for all devices and not the AE-5 Plus order.
+- **Output switch from our app (2026-12-31):** the driver itself switches SpeakerConfig, the endpoint volume
+  (stored per output: speakers 52 %, headphones 81 % then 29 %) and X-Bass ↔ Bass Management. Effect switches,
+  levels and EQ bands change only while SB Command runs (it applies its per-output settings ~0.7 s later);
+  with SB Command closed they stay. So per-output settings are ours to do (step 3 profiles).
 - Smart Volume `Mode` (268435460.2): 0 = Normal, 1 = Loud, 2 = Night. SB Command shows mode and strength as one
   slider (below 0 Night, 0..100 Normal with strength, above 100 Loud); the strength is "not applicable" in
   Loud and Night (2026-12-31).
@@ -174,12 +178,12 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 | # | Step | Status |
 |---|------|--------|
 | 1 | Linux: all AE-5 Plus driver controls in a Tauri app | v0.1.0, user test pending |
-| 2 | Windows backend through ISoundCore | in progress (`feature/windows`) |
-| 2a | Raw SoundCore parameters on "Advanced" + "Save report" (both systems) | v0.2.0, Windows test pending |
-| 2b | Windows catalog: AE-5 Plus pages from the report | in progress (`feature/windows-catalog`); choice names and volumes open |
+| 2 | Windows backend through ISoundCore | done for the AE-5 Plus (2a, 2b) |
+| 2a | Raw SoundCore parameters on "Advanced" + "Save report" (both systems) | v0.2.1, tested on Windows |
+| 2b | Windows catalog: AE-5 Plus pages from the report | v0.3.0, tested on the card; PR pending |
 | 3 | Profiles and user-defined equalizer presets | open |
 | 4 | User-defined speaker and headphone parameters | open, scope to be discussed |
-| 5 | Remaining parity: tray and hotkeys, Scout Mode, RGB, encoder, direct mode, calibration | open |
+| 5 | Remaining parity: tray and hotkeys, RGB, direct mode; Linux: Scout Mode, encoder, calibration | open (Windows has Scout Mode, encoders and speaker calibration since v0.3.0) |
 | 6 | More Creative cards, then other manufacturers | open |
 
 ## Decision log
