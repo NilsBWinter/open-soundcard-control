@@ -6,6 +6,7 @@ use crate::catalog::{self, Catalog, Equalizer, Unit};
 use crate::model::{CardInfo, ControlKey, Error, Interface, Kind, RawControl, Result, Scale};
 use crate::platform::Card;
 use crate::sbcommand;
+use crate::user_presets::{self, UserPreset};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Snapshot {
@@ -51,6 +52,8 @@ pub struct EqualizerView {
     pub presets: Vec<String>,
     /// The preset the bands currently match.
     pub active: Option<String>,
+    /// The user's own presets among `presets`; only these can be deleted.
+    pub own: Vec<String>,
 }
 
 pub struct Mixer {
@@ -59,6 +62,8 @@ pub struct Mixer {
     catalog: Option<&'static Catalog>,
     /// Sound Blaster Command's presets, read once when the card is opened.
     imported: Vec<sbcommand::Preset>,
+    /// The user's own equalizer presets.
+    own: user_presets::Store,
 }
 
 /// An equalizer preset for the current output, in dB.
@@ -122,7 +127,15 @@ impl Mixer {
             info,
             catalog,
             imported,
+            own: user_presets::Store::default(),
         }
+    }
+
+    /// Where the user's own presets are kept. Without this they last only
+    /// as long as the mixer.
+    pub fn with_user_presets(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.own = user_presets::Store::load(path);
+        self
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
@@ -253,9 +266,71 @@ impl Mixer {
         self.catalog?.equalizer
     }
 
-    /// The presets on offer: Sound Blaster Command's for the current output
-    /// if it is installed, else the catalog's.
+    /// Saves the bands and the preamp as they are now under `name`, replacing
+    /// the user's own preset of that name.
+    pub fn save_equalizer_preset(&mut self, name: &str) -> Result<()> {
+        let name = user_presets::clean_name(name)?;
+        let equalizer = self
+            .equalizer()
+            .ok_or_else(|| Error::NoSuchPreset(name.clone()))?;
+        if self
+            .builtin_presets(&equalizer)
+            .iter()
+            .any(|preset| preset.name == name)
+        {
+            return Err(Error::NameTaken(name));
+        }
+        let gain = |id: &str| -> Result<f64> {
+            let (_, control) = self.presented(id)?;
+            let value = *control
+                .values
+                .first()
+                .ok_or_else(|| Error::NoSuchControl(id.into()))?;
+            let db = decibels(&control.kind, control.scale.as_ref(), equalizer.zero, value);
+            // Tenths of a dB are as fine as any card goes.
+            Ok((db * 10.0).round() / 10.0)
+        };
+        let bands = equalizer
+            .bands
+            .iter()
+            .map(|id| gain(id))
+            .collect::<Result<Vec<_>>>()?;
+        let preamp = equalizer.preamp.map(gain).transpose()?;
+        self.own.put(UserPreset {
+            name,
+            preamp,
+            bands,
+        })
+    }
+
+    pub fn delete_equalizer_preset(&mut self, name: &str) -> Result<()> {
+        self.own.remove(name)
+    }
+
+    /// The presets on offer: the user's own first, then the built-in ones.
     fn presets(&self, equalizer: &Equalizer) -> Vec<Preset> {
+        let mut presets = self.own_presets(equalizer);
+        presets.extend(self.builtin_presets(equalizer));
+        presets
+    }
+
+    /// The user's presets that fit this equalizer.
+    fn own_presets(&self, equalizer: &Equalizer) -> Vec<Preset> {
+        self.own
+            .presets()
+            .iter()
+            .filter(|preset| preset.bands.len() == equalizer.bands.len())
+            .map(|preset| Preset {
+                name: preset.name.clone(),
+                preamp: preset.preamp,
+                bands: preset.bands.clone(),
+            })
+            .collect()
+    }
+
+    /// Sound Blaster Command's presets for the current output if it is
+    /// installed, else the catalog's.
+    fn builtin_presets(&self, equalizer: &Equalizer) -> Vec<Preset> {
         if let Some(sbcommand) = equalizer.sbcommand {
             let output = self
                 .presented(sbcommand.output)
@@ -321,6 +396,11 @@ impl Mixer {
         Some(EqualizerView {
             bands: equalizer.bands.iter().map(|id| id.to_string()).collect(),
             active: presets.iter().find(|p| matches(p)).map(|p| p.name.clone()),
+            own: self
+                .own_presets(equalizer)
+                .into_iter()
+                .map(|preset| preset.name)
+                .collect(),
             presets: presets.into_iter().map(|preset| preset.name).collect(),
         })
     }

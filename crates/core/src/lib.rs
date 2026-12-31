@@ -9,5 +9,6 @@ pub mod mixer;
 pub mod model;
 pub mod platform;
 pub mod sbcommand;
+pub mod user_presets;
 
 pub use model::{Error, Result};

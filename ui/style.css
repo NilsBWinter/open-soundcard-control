@@ -133,10 +133,23 @@ input[type="range"] { width: 100%; margin: 4px 0; accent-color: var(--accent); }
 .fader input { position: absolute; left: 50%; top: 50%; width: 230px; margin: 0; translate: -50% -50%; rotate: -90deg; }
 .band output { font-size: 13px; }
 .presets { margin-top: 12px; }
+.preset-actions { display: flex; gap: 12px; margin-top: 8px; }
+.preset-actions button { padding: 4px 0; }
 
 dialog { border: 1px solid var(--line); border-radius: 12px; padding: 20px; max-width: 420px; background: var(--surface); color: var(--text); }
 dialog::backdrop { background: rgb(0 0 0 / 0.5); }
 dialog p { margin: 8px 0 18px; }
+dialog input[type="text"] {
+  box-sizing: border-box;
+  width: 100%;
+  margin-bottom: 18px;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font: inherit;
+  color: inherit;
+}
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 @media (max-width: 760px) { body { grid-template-columns: 170px minmax(0, 1fr); } main { padding: 18px 16px; } }

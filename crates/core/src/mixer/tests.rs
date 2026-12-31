@@ -212,6 +212,35 @@ fn every_preset_is_played_and_recognized() {
 }
 
 #[test]
+fn own_presets_come_first_and_play_what_was_saved() {
+    let card = FakeCard::ae5();
+    let mut mixer = card.mixer();
+    mixer.set("eq.band0", &[30]).unwrap();
+    mixer.set("eq.band9", &[20]).unwrap();
+    mixer.save_equalizer_preset("  Mine ").unwrap();
+
+    let view = mixer.snapshot().unwrap().equalizer.unwrap();
+    assert_eq!(view.presets[0], "Mine");
+    assert_eq!(view.own, ["Mine"]);
+    assert_eq!(view.active.as_deref(), Some("Mine"));
+
+    mixer.apply_equalizer_preset("Flat").unwrap();
+    mixer.apply_equalizer_preset("Mine").unwrap();
+    let mut expected = [24; 10];
+    (expected[0], expected[9]) = (30, 20);
+    assert_eq!(*card.playing.lock().unwrap(), expected);
+
+    // Built-in names stay unambiguous.
+    assert!(matches!(
+        mixer.save_equalizer_preset("Flat"),
+        Err(Error::NameTaken(_))
+    ));
+    mixer.delete_equalizer_preset("Mine").unwrap();
+    let view = mixer.snapshot().unwrap().equalizer.unwrap();
+    assert!(view.own.is_empty() && view.presets[0] != "Mine");
+}
+
+#[test]
 fn flat_really_is_flat_after_a_driver_preset() {
     let card = FakeCard::ae5();
     // Another program picks "Rock": the bands still claim 0 dB.

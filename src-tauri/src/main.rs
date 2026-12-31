@@ -31,11 +31,11 @@ impl App {
     /// Runs a change on the open card and returns the resulting state.
     fn change(
         &self,
-        change: impl FnOnce(&Mixer) -> soundcard_core::Result<()>,
+        change: impl FnOnce(&mut Mixer) -> soundcard_core::Result<()>,
     ) -> Result<Snapshot, String> {
         let mut current = self.current();
         let open = current.as_mut().ok_or("no sound card is open")?;
-        change(&open.mixer).map_err(|error| error.to_string())?;
+        change(&mut open.mixer).map_err(|error| error.to_string())?;
         open.shown = open.mixer.snapshot().map_err(|error| error.to_string())?;
         Ok(open.shown.clone())
     }
@@ -49,8 +49,12 @@ fn list_cards() -> Result<Vec<CardInfo>, String> {
 }
 
 #[tauri::command(async)]
-fn open_card(app: State<App>, id: &str) -> Result<Snapshot, String> {
-    let mixer = Mixer::open(id).map_err(|error| error.to_string())?;
+fn open_card(handle: AppHandle, app: State<App>, id: &str) -> Result<Snapshot, String> {
+    let mut mixer = Mixer::open(id).map_err(|error| error.to_string())?;
+    // Without a config folder the presets last until the app closes.
+    if let Ok(folder) = handle.path().app_config_dir() {
+        mixer = mixer.with_user_presets(folder.join("equalizer-presets.json"));
+    }
     let shown = mixer.snapshot().map_err(|error| error.to_string())?;
     *app.current() = Some(OpenCard {
         mixer,
@@ -67,6 +71,16 @@ fn set_feature(app: State<App>, id: &str, values: Vec<i64>) -> Result<Snapshot, 
 #[tauri::command(async)]
 fn apply_equalizer_preset(app: State<App>, name: &str) -> Result<Snapshot, String> {
     app.change(|mixer| mixer.apply_equalizer_preset(name))
+}
+
+#[tauri::command(async)]
+fn save_equalizer_preset(app: State<App>, name: &str) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.save_equalizer_preset(name))
+}
+
+#[tauri::command(async)]
+fn delete_equalizer_preset(app: State<App>, name: &str) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.delete_equalizer_preset(name))
 }
 
 /// Writes the diagnostic report to the documents folder and returns its path.
@@ -144,6 +158,8 @@ fn main() {
             open_card,
             set_feature,
             apply_equalizer_preset,
+            save_equalizer_preset,
+            delete_equalizer_preset,
             save_report
         ])
         .setup(|app| {
