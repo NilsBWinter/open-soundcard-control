@@ -11,7 +11,8 @@ An open control panel for sound cards, for Linux and Windows. It aims to cover w
 
 On Windows the app is a first test version: with Creative's driver installed it lists every
 setting the driver offers on the "Advanced" page. "Save report" writes all of them to a text file,
-which helps to build proper pages for each card.
+which helps to build proper pages for each card. The Windows installer is 32-bit (x86), because
+Creative's driver can only be used by 32-bit programs.
 
 What works on the AE-5 Plus: output and headphone gain, DAC filter, Surround, Crystalizer, Bass,
 Smart Volume, Dialog+, 10-band equalizer with presets, speaker setup with bass redirection and

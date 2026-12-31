@@ -106,16 +106,21 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 - Float parameters become integer steps (by their step size, else 1000) with a `Scale` for display.
 - Until a Windows catalog exists, a Creative card shows everything under "Advanced", labelled
   "feature: parameter". Writes are allowed; we do not know yet which attribute marks read-only.
-- **Open questions for the first Windows test** (the report answers them): does the class load in our
-  64-bit process (sbz-switch is 32-bit), which features and parameters exist, how long listing and
-  refreshing take, and what the attributes mean.
+- **First Windows test (2026-12-31, v0.2.0 report):** the AE-5 Plus endpoint "Speakers" names class
+  `{3C0E7BA7-F9C3-460f-BCBE-FC91A06EF3F3}` ("CtHdaMgr Class") under the AE-5 key; its S/PDIF endpoint names none.
+  The class is registered **only for 32-bit**: `C:\Windows\SysWow64\CtxHdC32.dll`, ThreadingModel Both, no
+  LocalServer32. A 64-bit process gets `0x80040154` (class not registered). So **the Windows app is built
+  32-bit** (`i686-pc-windows-msvc`), like sbz-switch. A 32-bit helper process would be the alternative if a
+  64-bit app is ever needed.
+- **Still open** (next report): which features and parameters exist, how long listing and refreshing take,
+  and what the attributes mean.
 - The user tests on the same PC via dual boot: each test costs a reboot, so collect everything at once.
 
 ## Build & test
 
 - `cargo test`, `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`, and `cargo run`.
-- Check the Windows code on Linux: `cargo check --target x86_64-pc-windows-gnu` (needs `mingw-w64`). Real Windows
-  builds use MSVC in CI.
+- Check the Windows code on Linux: `cargo clippy --target i686-pc-windows-gnu` (the shipped bitness; no linker
+  needed for checks). Real Windows builds use MSVC in CI, 32-bit.
 - Core tests use a fake card that imitates the driver's equalizer behavior.
 - When testing on the real card: save `amixer -c N contents` first, compare afterwards, and never raise volume or
   headphone gain. Someone may be wearing the headphones.
@@ -144,3 +149,4 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 - 2026-12-31: Raising the headphone gain asks first; linking left and right takes the quieter side.
 - 2026-12-31: v0.1.0 released. Windows starts with a report-first step, because each test costs a reboot.
 - 2026-12-31: Controls carry a `label` and a general `Scale` (dB on ALSA, float ranges on Windows).
+- 2026-12-31: Windows app is 32-bit, because Creative's SoundCore class is registered for 32-bit only.
