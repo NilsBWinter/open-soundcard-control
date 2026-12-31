@@ -20,7 +20,7 @@ use std::time::Instant;
 use windows::Win32::Devices::FunctionDiscovery::{
     PKEY_DeviceInterface_FriendlyName, PKEY_Device_FriendlyName,
 };
-use windows::Win32::Foundation::{E_ACCESSDENIED, PROPERTYKEY};
+use windows::Win32::Foundation::{E_ACCESSDENIED, PROPERTYKEY, REGDB_E_CLASSNOTREG};
 use windows::Win32::Media::Audio::{
     eCapture, eRender, EDataFlow, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE,
     DEVICE_STATEMASK_ALL, DEVICE_STATE_ACTIVE,
@@ -263,8 +263,19 @@ fn class_id(text: &str) -> Result<GUID> {
 
 /// SAFETY: COM must be initialized on this thread.
 unsafe fn connect(class: &GUID, endpoint_id: &str) -> Result<ISoundCore> {
-    let core: ISoundCore =
-        CoCreateInstance(class, None, CLSCTX_ALL).map_err(|e| error("CoCreateInstance", e))?;
+    let core: ISoundCore = CoCreateInstance(class, None, CLSCTX_ALL).map_err(|e| {
+        // Creative registers the class for 32-bit programs only (AE-5 Plus driver, 2026).
+        if e.code() == REGDB_E_CLASSNOTREG && usize::BITS == 64 {
+            Error::System {
+                call: "CoCreateInstance",
+                message: "Creative's driver can only be used by 32-bit programs. \
+                          Install the 32-bit (x86) version of this app."
+                    .into(),
+            }
+        } else {
+            error("CoCreateInstance", e)
+        }
+    })?;
     let mut info = HardwareInfo {
         info_type: 0,
         info: [0; 260],
