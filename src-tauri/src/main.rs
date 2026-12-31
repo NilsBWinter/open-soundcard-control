@@ -4,7 +4,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use soundcard_core::mixer::{self, Mixer, Snapshot};
+use soundcard_core::mixer::{self, Applied, Mixer, Snapshot};
 use soundcard_core::model::CardInfo;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -51,9 +51,9 @@ fn list_cards() -> Result<Vec<CardInfo>, String> {
 #[tauri::command(async)]
 fn open_card(handle: AppHandle, app: State<App>, id: &str) -> Result<Snapshot, String> {
     let mut mixer = Mixer::open(id).map_err(|error| error.to_string())?;
-    // Without a config folder the presets last until the app closes.
+    // Without a config folder presets and profiles last until the app closes.
     if let Ok(folder) = handle.path().app_config_dir() {
-        mixer = mixer.with_user_presets(folder.join("equalizer-presets.json"));
+        mixer = mixer.with_storage(&folder);
     }
     let shown = mixer.snapshot().map_err(|error| error.to_string())?;
     *app.current() = Some(OpenCard {
@@ -76,6 +76,38 @@ fn apply_equalizer_preset(app: State<App>, name: &str) -> Result<Snapshot, Strin
 #[tauri::command(async)]
 fn save_equalizer_preset(app: State<App>, name: &str) -> Result<Snapshot, String> {
     app.change(|mixer| mixer.save_equalizer_preset(name))
+}
+
+#[derive(serde::Serialize)]
+struct ProfileApplied {
+    snapshot: Snapshot,
+    applied: Applied,
+}
+
+#[tauri::command(async)]
+fn save_profile(app: State<App>, name: &str) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.save_profile(name))
+}
+
+/// Applies a profile; with `raise` also the settings that ask before raising.
+#[tauri::command(async)]
+fn apply_profile(app: State<App>, name: &str, raise: bool) -> Result<ProfileApplied, String> {
+    let mut applied = Applied::default();
+    let snapshot = app.change(|mixer| {
+        applied = mixer.apply_profile(name, raise)?;
+        Ok(())
+    })?;
+    Ok(ProfileApplied { snapshot, applied })
+}
+
+#[tauri::command(async)]
+fn rename_profile(app: State<App>, name: &str, new_name: &str) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.rename_profile(name, new_name))
+}
+
+#[tauri::command(async)]
+fn delete_profile(app: State<App>, name: &str) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.delete_profile(name))
 }
 
 #[tauri::command(async)]
@@ -160,6 +192,10 @@ fn main() {
             apply_equalizer_preset,
             save_equalizer_preset,
             delete_equalizer_preset,
+            save_profile,
+            apply_profile,
+            rename_profile,
+            delete_profile,
             save_report
         ])
         .setup(|app| {

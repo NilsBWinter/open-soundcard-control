@@ -84,7 +84,8 @@ with `amixer -c N contents`, add a table in `catalog/`, extend `catalog::find`, 
 | Speaker setup, bass redirection, levels | done | bass redirection, levels | Windows speaker setup (bitmask) open |
 | Recording, CrystalVoice effects, voice changer, What U Hear | done | done | Windows voice changer: parameters, no presets yet |
 | Own equalizer presets | done | done | step 3a; beyond SB Command: one list for both outputs |
-| Profiles (save, switch, import, export) | open | open | step 3b/3c; SB Command keeps settings per output |
+| Profiles: save, switch, rename, delete | done (untested) | done | step 3b; Linux not tried on the card yet |
+| Profiles: import, export, per output | open | open | step 3b2/3c; SB Command keeps settings per output |
 | Scout Mode, hotkeys | open | Scout Mode done | Linux: nothing in the driver for Scout Mode |
 | Dolby Digital Live / DTS encoding | open | done | Linux: not in the driver; possibly the ALSA a52 plugin |
 | Speaker calibration (distance) | open | done (level, delay, polarity) | Linux: not exposed by the driver |
@@ -184,7 +185,8 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 | 2b | Windows catalog: AE-5 Plus pages from the report | v0.3.0 released, tested on the card |
 | 3 | Profiles and user-defined equalizer presets | in progress |
 | 3a | Own equalizer presets: save, replace, delete (`user_presets.rs`) | tested on Windows (`feature/user-presets`) |
-| 3b | Profiles: all settings at once; save, switch, rename, delete, import, export | open |
+| 3b | Profiles: all settings at once; save, switch, rename, delete (`profiles.rs`, `mixer/profile.rs`) | tested on Windows (`feature/user-presets`) |
+| 3b2 | Profiles: import and export as files | open |
 | 3c | Switch profiles automatically with the output | open |
 | 4 | User-defined speaker and headphone parameters | open, scope to be discussed |
 | 5 | Remaining parity: tray and hotkeys, RGB, direct mode; Linux: Scout Mode, encoder, calibration | open (Windows has Scout Mode, encoders and speaker calibration since v0.3.0) |
@@ -210,3 +212,8 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
   `<app config dir>/equalizer-presets.json` (`{version, equalizer: [{name, preamp, bands}]}`, dB, one list for
   every output), listed before the built-in ones, matched to a card by band count. Built-in names are refused;
   an unreadable file is set aside as `*.json.broken` instead of being overwritten. Tested 2026-12-31 (user).
+- 2026-12-31: A profile holds every catalog feature except `Catalog.outside_profiles` (output switch, master
+  volume and mute, headphone gain), in the shown unit where there is a scale. Applying one goes in catalog order,
+  only lowers `confirm_increase` features and asks before raising them, and goes on past features the driver
+  refuses. Matching clamps the current value (Wedge Angle reads below its range). Linux channel levels became
+  `careful`. Presets and profiles share `store.rs`. Tested on Windows 2026-12-31 (user).

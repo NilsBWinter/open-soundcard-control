@@ -241,6 +241,46 @@ fn own_presets_come_first_and_play_what_was_saved() {
 }
 
 #[test]
+fn profiles_restore_settings_but_ask_before_raising() {
+    let card = FakeCard::ae5();
+    let mut mixer = card.mixer();
+    mixer.save_profile("Games").unwrap();
+    let profiles = mixer.snapshot().unwrap().profiles.unwrap();
+    assert_eq!(profiles.names, ["Games"]);
+    assert_eq!(profiles.active.as_deref(), Some("Games"));
+
+    mixer.set("front.volume", &[10]).unwrap();
+    mixer.set("eq.band0", &[30]).unwrap();
+    // Not part of a profile: it sets how loud the headphones are.
+    mixer.set("headphone.gain", &[2]).unwrap();
+    assert_eq!(mixer.snapshot().unwrap().profiles.unwrap().active, None);
+
+    let applied = mixer.apply_profile("Games", false).unwrap();
+    assert_eq!(applied.held_back.len(), 1);
+    assert!(applied.failed.is_empty());
+    assert_eq!(card.values("Front Playback Volume"), [10, 10]);
+    assert_eq!(card.values("EQ Band0 Playback Volume"), [24]);
+
+    mixer.apply_profile("Games", true).unwrap();
+    assert_eq!(card.values("Front Playback Volume"), [89, 89]);
+    assert_eq!(card.values("AE-5: Headphone Gain"), [2]);
+    assert_eq!(
+        mixer
+            .snapshot()
+            .unwrap()
+            .profiles
+            .unwrap()
+            .active
+            .as_deref(),
+        Some("Games")
+    );
+
+    mixer.rename_profile("Games", "Music").unwrap();
+    mixer.delete_profile("Music").unwrap();
+    assert!(mixer.apply_profile("Music", true).is_err());
+}
+
+#[test]
 fn flat_really_is_flat_after_a_driver_preset() {
     let card = FakeCard::ae5();
     // Another program picks "Rock": the bands still claim 0 dB.
@@ -271,6 +311,9 @@ fn catalog_ids_and_controls_are_unique() {
         assert!(catalog.feature(feature).is_some(), "{feature}");
         let mut groups = catalog.sections.iter().flat_map(|s| s.groups);
         assert!(groups.any(|g| g.id == *group), "{group}");
+    }
+    for id in catalog.outside_profiles {
+        assert!(catalog.feature(id).is_some(), "{id}");
     }
     let mut ids: Vec<_> = catalog.features().map(|f| f.id).collect();
     let mut controls: Vec<_> = catalog.features().map(|f| f.control).collect();

@@ -194,7 +194,7 @@ static AE5: Catalog = Catalog {
                     help: "Also feeds the headphone amplifier: muting it silences headphones.",
                     features: &[
                         feature("front.on", "On", "Front Playback Switch"),
-                        feature("front.volume", "Level", "Front Playback Volume"),
+                        careful(feature("front.volume", "Level", "Front Playback Volume")),
                     ],
                 },
                 Group {
@@ -203,7 +203,7 @@ static AE5: Catalog = Catalog {
                     help: "",
                     features: &[
                         feature("rear.on", "On", "Surround Playback Switch"),
-                        feature("rear.volume", "Level", "Surround Playback Volume"),
+                        careful(feature("rear.volume", "Level", "Surround Playback Volume")),
                     ],
                 },
                 Group {
@@ -212,7 +212,7 @@ static AE5: Catalog = Catalog {
                     help: "",
                     features: &[
                         feature("center.on", "On", "Center Playback Switch"),
-                        feature("center.volume", "Level", "Center Playback Volume"),
+                        careful(feature("center.volume", "Level", "Center Playback Volume")),
                     ],
                 },
                 Group {
@@ -221,7 +221,7 @@ static AE5: Catalog = Catalog {
                     help: "",
                     features: &[
                         feature("subwoofer.on", "On", "LFE Playback Switch"),
-                        feature("subwoofer.volume", "Level", "LFE Playback Volume"),
+                        careful(feature("subwoofer.volume", "Level", "LFE Playback Volume")),
                     ],
                 },
             ],
@@ -316,6 +316,7 @@ static AE5: Catalog = Catalog {
     ],
     // Replaced by our own presets, see `Mixer::write_equalizer`.
     hidden: &[PRESET_CONTROL],
+    outside_profiles: &["output.select", "master.on", "master.volume", "headphone.gain"],
 };
 
 const PRESET_CONTROL: &str = "FX: Equalizer Preset Switch";

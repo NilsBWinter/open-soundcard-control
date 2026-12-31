@@ -5,8 +5,13 @@ use serde::Serialize;
 use crate::catalog::{self, Catalog, Equalizer, Unit};
 use crate::model::{CardInfo, ControlKey, Error, Interface, Kind, RawControl, Result, Scale};
 use crate::platform::Card;
+use crate::profiles::Profile;
 use crate::sbcommand;
-use crate::user_presets::{self, UserPreset};
+use crate::store::{self, Store};
+use crate::user_presets::UserPreset;
+
+mod profile;
+pub use profile::{Applied, ProfilesView};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Snapshot {
@@ -15,6 +20,7 @@ pub struct Snapshot {
     pub known: bool,
     pub sections: Vec<SectionView>,
     pub equalizer: Option<EqualizerView>,
+    pub profiles: Option<ProfilesView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -63,7 +69,8 @@ pub struct Mixer {
     /// Sound Blaster Command's presets, read once when the card is opened.
     imported: Vec<sbcommand::Preset>,
     /// The user's own equalizer presets.
-    own: user_presets::Store,
+    own: Store<UserPreset>,
+    profiles: Store<Profile>,
 }
 
 /// An equalizer preset for the current output, in dB.
@@ -127,14 +134,16 @@ impl Mixer {
             info,
             catalog,
             imported,
-            own: user_presets::Store::default(),
+            own: Store::default(),
+            profiles: Store::default(),
         }
     }
 
-    /// Where the user's own presets are kept. Without this they last only
-    /// as long as the mixer.
-    pub fn with_user_presets(mut self, path: impl Into<std::path::PathBuf>) -> Self {
-        self.own = user_presets::Store::load(path);
+    /// The folder for the user's presets and profiles. Without one they
+    /// last only as long as the mixer.
+    pub fn with_storage(mut self, folder: &std::path::Path) -> Self {
+        self.own = Store::load(folder.join("equalizer-presets.json"));
+        self.profiles = Store::load(folder.join("profiles.json"));
         self
     }
 
@@ -190,6 +199,8 @@ impl Mixer {
             .and_then(|catalog| catalog.equalizer)
             .and_then(|equalizer| self.equalizer_view(&equalizer, &sections));
 
+        let profiles = self.profiles_view(&sections);
+
         let hidden = self.catalog.map_or(&[][..], |catalog| catalog.hidden);
         controls.retain(|control| !hidden.contains(&control.key.name.as_str()));
         sections.extend(advanced(controls));
@@ -199,6 +210,7 @@ impl Mixer {
             known: self.catalog.is_some(),
             sections,
             equalizer,
+            profiles,
         })
     }
 
@@ -269,7 +281,7 @@ impl Mixer {
     /// Saves the bands and the preamp as they are now under `name`, replacing
     /// the user's own preset of that name.
     pub fn save_equalizer_preset(&mut self, name: &str) -> Result<()> {
-        let name = user_presets::clean_name(name)?;
+        let name = store::clean_name(name)?;
         let equalizer = self
             .equalizer()
             .ok_or_else(|| Error::NoSuchPreset(name.clone()))?;
@@ -317,7 +329,7 @@ impl Mixer {
     /// The user's presets that fit this equalizer.
     fn own_presets(&self, equalizer: &Equalizer) -> Vec<Preset> {
         self.own
-            .presets()
+            .items()
             .iter()
             .filter(|preset| preset.bands.len() == equalizer.bands.len())
             .map(|preset| Preset {
