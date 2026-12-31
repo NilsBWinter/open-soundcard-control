@@ -21,6 +21,7 @@
     "targets": ["deb", "nsis"],
     "category": "Music",
     "shortDescription": "Control panel for sound cards",
-    "icon": ["icons/icon.png", "icons/icon.ico"]
+    "icon": ["icons/icon.png", "icons/icon.ico"],
+    "linux": { "deb": { "depends": ["libasound2t64 | libasound2"] } }
   }
 }
