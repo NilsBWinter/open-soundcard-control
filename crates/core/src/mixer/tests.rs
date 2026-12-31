@@ -18,10 +18,11 @@ const PRESET: &str = "FX: Equalizer Preset Switch";
 fn control(name: &str, kind: Kind, values: &[i64]) -> RawControl {
     RawControl {
         key: ControlKey::mixer(name),
+        label: name.into(),
         kind,
         values: values.to_vec(),
         writable: true,
-        db_range: None,
+        scale: None,
     }
 }
 

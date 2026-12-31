@@ -62,15 +62,26 @@ pub enum Kind {
     Choice { items: Vec<String> },
 }
 
+/// What the values of a range stand for: `min` shows as `low`, `max` as `high`,
+/// linear in between.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Scale {
+    pub low: f64,
+    pub high: f64,
+    /// "dB", or empty for a plain number.
+    pub unit: String,
+}
+
 /// A control as the driver exposes it. `values` has one entry per channel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RawControl {
     pub key: ControlKey,
+    /// The driver's name for it, for display.
+    pub label: String,
     pub kind: Kind,
     pub values: Vec<i64>,
     pub writable: bool,
-    /// dB at the range's minimum and maximum, if the driver reports it.
-    pub db_range: Option<(f64, f64)>,
+    pub scale: Option<Scale>,
 }
 
 impl RawControl {
