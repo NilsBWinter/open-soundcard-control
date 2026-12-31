@@ -40,7 +40,7 @@ Same as the user's project `open-xr-camera-controller`.
 ui/                     plain HTML/CSS/JS, no build step, no Node
 src-tauri/              window, commands, change watcher
 crates/core/            no UI, testable without hardware
-  platform/             raw controls of the OS: alsa.rs, unsupported.rs (Windows for now)
+  platform/             raw controls of the OS: alsa.rs, windows.rs (Creative SoundCore), unsupported.rs
   catalog/              what the controls of a card mean: ca0132.rs
   mixer.rs              joins both into a Snapshot (sections > groups > features), writes, equalizer
 ```
@@ -93,16 +93,23 @@ with `amixer -c N contents`, add a table in `catalog/`, extend `catalog::find`, 
 **RGB:** 5 APA102 LEDs on the card via a GPIO register in PCI BAR2 (offset `0x320`), which needs root; the
 external strip needs a patched driver. Details: OpenRGB merge request !3658, closed without merging.
 
-## Windows (next step)
+## Windows
 
-- Creative has no public API. `mdonoughe/sbz-switch` (Rust, MIT/Apache-2.0) uses the COM interface `ISoundCore` of
-  Creative's driver (`CtSndCr.dll`) and lists AE-5 support. It enumerates contexts, features and parameters.
-- The COM class id is in a property of the audio endpoint, `{d8570091-af3f-4615-9faa-a24845d10936},0` for the AE-5.
-- sbz-switch is built as 32-bit. Check first whether the class also loads in a 64-bit process; if not, use a
-  32-bit helper process or a 32-bit app.
-- Requires Creative's driver. First thing to do on the machine: dump all features and parameters.
-- The user has Windows as dual boot on the same PC (stated in the camera project), so tests need a reboot:
-  collect as much as possible per test run.
+- Creative has no public API. `windows.rs` uses the COM interface `ISoundCore` of Creative's driver
+  (`CtSndCr.dll`), with the layout from `mdonoughe/sbz-switch` (MIT/Apache-2.0, credited in the file).
+- The class id is in a property of the audio endpoint: `{d8570091-af3f-4615-9faa-a24845d10936},0` (AE-5
+  family) or `{c949c6aa-132b-4511-bb1b-35261a2a6333},0` (Z family). The card id in the app is the endpoint id.
+- Model: context > feature > parameter. A parameter has a type (0 float, 1 bool, 2 u32, 3 i32, 5 variable
+  size), min, max, step, default and attributes. `E_ACCESSDENIED` on reading = does not apply right now.
+- One thread per open card owns the COM objects (STA, like sbz-switch); every call goes through it.
+- Parameters are listed once per open card; the 1 s refresh only reads values.
+- Float parameters become integer steps (by their step size, else 1000) with a `Scale` for display.
+- Until a Windows catalog exists, a Creative card shows everything under "Advanced", labelled
+  "feature: parameter". Writes are allowed; we do not know yet which attribute marks read-only.
+- **Open questions for the first Windows test** (the report answers them): does the class load in our
+  64-bit process (sbz-switch is 32-bit), which features and parameters exist, how long listing and
+  refreshing take, and what the attributes mean.
+- The user tests on the same PC via dual boot: each test costs a reboot, so collect everything at once.
 
 ## Build & test
 
@@ -121,7 +128,9 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 | # | Step | Status |
 |---|------|--------|
 | 1 | Linux: all AE-5 Plus driver controls in a Tauri app | v0.1.0, user test pending |
-| 2 | Windows backend through ISoundCore | open |
+| 2 | Windows backend through ISoundCore | in progress (`feature/windows`) |
+| 2a | Raw SoundCore parameters on "Advanced" + "Save report" (both systems) | v0.2.0, Windows test pending |
+| 2b | Windows catalog: AE-5 Plus pages from the report | open |
 | 3 | Profiles and user-defined equalizer presets | open |
 | 4 | User-defined speaker and headphone parameters | open, scope to be discussed |
 | 5 | Remaining parity: tray and hotkeys, Scout Mode, RGB, encoder, direct mode, calibration | open |
@@ -133,3 +142,5 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 - 2026-12-31: Tauri 2, because 3 is still alpha. Plain HTML/CSS/JS, so no Node toolchain.
 - 2026-12-31: `alsa-sys` instead of `alsa`: the safe crate exposes neither value ranges nor choice names.
 - 2026-12-31: Raising the headphone gain asks first; linking left and right takes the quieter side.
+- 2026-12-31: v0.1.0 released. Windows starts with a report-first step, because each test costs a reboot.
+- 2026-12-31: Controls carry a `label` and a general `Scale` (dB on ALSA, float ranges on Windows).
