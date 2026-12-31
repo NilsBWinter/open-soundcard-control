@@ -60,6 +60,18 @@ static AE5_PLUS: Catalog = Catalog {
                     ],
                 },
                 Group {
+                    id: "dac",
+                    label: "DAC filter",
+                    help: "How the converter rolls off above the audible range. The difference is subtle.",
+                    // Mapped by clicking through Sound Blaster Command, 2026-12-31.
+                    features: &[choice(
+                        "dac.filter",
+                        "Filter",
+                        "16777217.21",
+                        &["Fast roll-off", "Slow roll-off", "Minimum phase"],
+                    )],
+                },
+                Group {
                     id: "master",
                     label: "Volume",
                     help: "Windows' volume of the card. The driver keeps one per output, so it changes when the output does.",

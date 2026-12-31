@@ -141,6 +141,11 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
   input of the same adapter (`What U Hear`, `Microphone` when plugged in), 0..100 % like Windows. SB Command's
   "headphone gain" slider is this volume (no SoundCore value moved, 2026-12-31); the driver keeps one per output.
   `HPLoadSelect` (0..4) changes with the output, meaning still open.
+- `DACFilterTypeSelect` (16777217.21, range 0..10): the AE-5 Plus offers 0 = Fast roll-off, 1 = Slow roll-off,
+  2 = Minimum phase, SB Command's order (user's mapping, 2026-12-31; a first guess from the watch log was wrong:
+  a click on the selected item moves nothing, so the log alone is ambiguous). SB Command shows changes of it
+  live. Creative's own type list in
+  `SndCrUSB.DLL` (None, FastRolloff, SlowRolloff, MinimumPhase, …) is for all devices and not the AE-5 Plus order.
 - Windows catalog is matched by class `CtHdaMgr` + adapter name, because the class is shared by Creative's HDA
   cards. Control names are `<feature>.<param>`. Windows-only features get their own ids (`level.*`, `delay.*`,
   `invert.*`, `encoder.*`, `scout.on`, `echo.*`).
