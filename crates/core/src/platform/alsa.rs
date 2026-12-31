@@ -10,7 +10,7 @@ use std::ptr;
 use alsa_sys as sys;
 
 use super::Card;
-use crate::model::{CardInfo, ControlKey, Error, Interface, Kind, RawControl, Result};
+use crate::model::{CardInfo, ControlKey, Error, Interface, Kind, RawControl, Result, Scale};
 
 fn check(call: &'static str, code: c_int) -> Result<c_int> {
     if code >= 0 {
@@ -216,11 +216,12 @@ impl AlsaCard {
                 .collect();
 
             Ok(Some(RawControl {
-                db_range: match kind {
-                    Kind::Range { .. } => self.db_range(&info, id),
+                scale: match kind {
+                    Kind::Range { .. } => self.db_scale(&info, id),
                     _ => None,
                 },
                 writable: sys::snd_ctl_elem_info_is_writable(info.0) != 0,
+                label: key.name.clone(),
                 key,
                 kind,
                 values,
@@ -242,7 +243,7 @@ impl AlsaCard {
             .collect()
     }
 
-    fn db_range(&self, info: &ElemInfo, id: &ElemId) -> Option<(f64, f64)> {
+    fn db_scale(&self, info: &ElemInfo, id: &ElemId) -> Option<Scale> {
         // SAFETY: all handles are valid.
         unsafe {
             if sys::snd_ctl_elem_info_is_tlv_readable(info.0) == 0 {
@@ -251,7 +252,11 @@ impl AlsaCard {
             let (mut min, mut max) = (0, 0);
             let code = sys::snd_ctl_get_dB_range(self.ctl, id.0, &mut min, &mut max);
             // Reported in 1/100 dB.
-            (code >= 0 && max > min).then_some((min as f64 / 100.0, max as f64 / 100.0))
+            (code >= 0 && max > min).then(|| Scale {
+                low: min as f64 / 100.0,
+                high: max as f64 / 100.0,
+                unit: "dB".into(),
+            })
         }
     }
 }
@@ -360,4 +365,41 @@ pub fn list_cards() -> Result<Vec<CardInfo>> {
 
 pub fn open_card(id: &str) -> Result<Box<dyn Card>> {
     Ok(Box::new(AlsaCard::open(id)?))
+}
+
+pub fn report() -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let cards = match list_cards() {
+        Ok(cards) => cards,
+        Err(error) => return format!("Listing the cards failed: {error}\n"),
+    };
+    for info in cards {
+        let _ = writeln!(out, "== {} (hw:{}) {}", info.name, info.id, info.components);
+        let controls = AlsaCard::open(&info.id).and_then(|card| card.controls());
+        match controls {
+            Err(error) => {
+                let _ = writeln!(out, "  error: {error}");
+            }
+            Ok(controls) => {
+                for c in controls {
+                    let _ = writeln!(
+                        out,
+                        "  {:?} \"{}\" #{} {:?} = {:?}{}{}",
+                        c.key.interface,
+                        c.key.name,
+                        c.key.index,
+                        c.kind,
+                        c.values,
+                        if c.writable { "" } else { " read-only" },
+                        c.scale
+                            .map(|s| format!(" scale {}..{} {}", s.low, s.high, s.unit))
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+        }
+        out.push('\n');
+    }
+    out
 }
