@@ -2,9 +2,10 @@
 //! driver. A control is named `<feature>.<parameter>` by its SoundCore ids.
 //!
 //! Only the AE-5 Plus is tested (driver 1.0.01.06, Sound Blaster Command 3.5.10).
-//! Integer choices whose meaning is not known yet (headphone gain, DAC filter,
-//! output, speaker setup, Smart Volume mode) stay under "Advanced": their names
-//! are in variable-size parameters that the app cannot read yet.
+//! Choice names are in variable-size parameters that the app cannot read yet,
+//! so they were mapped by switching them in Sound Blaster Command. Integer
+//! values whose meaning is still unknown (speaker setup, `HPLoadSelect`) stay
+//! under "Advanced".
 
 use super::{
     careful, choice, feature, percent, with_unit, Catalog, Equalizer, Feature, Group,
@@ -132,9 +133,12 @@ static AE5_PLUS: Catalog = Catalog {
                 Group {
                     id: "smart_volume",
                     label: "Smart Volume",
-                    help: "Evens out loud and quiet passages.",
+                    help: "Evens out loud and quiet passages. Night keeps peaks low, Loud lifts quiet parts; the amount only applies to Normal.",
                     features: &[
                         feature("smart_volume.on", "On", "268435460.0"),
+                        // Sound Blaster Command shows these as one slider: below
+                        // 0 Night, 0..100 Normal with the amount, above 100 Loud.
+                        choice("smart_volume.mode", "Mode", "268435460.2", &["Normal", "Loud", "Night"]),
                         percent("smart_volume.level", "Amount", "268435460.1"),
                     ],
                 },

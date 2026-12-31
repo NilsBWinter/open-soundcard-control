@@ -115,9 +115,9 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 - **Second report (2026-12-31, v0.2.1):** connect 14 ms, list 105 controls 15 ms, refresh 15 ms. Features and
   ids are in `catalog/soundcore.rs`. Attribute `0x1` = not a setting (lists, actions, internal state), `0x3` =
   live status: both read-only. SoundCore has no volumes: master and recording level need the Windows endpoint
-  volume (open). Choice names (headphone gain 0..4, DAC filter 0..10, output, Smart Volume mode, speaker
-  setup bitmask, equalizer "Active Preset") sit in type-5 `Enum*` blobs we cannot read yet; until mapped
-  (by changing them in Sound Blaster Command and running `examples/watch.rs`), they stay under "Advanced".
+  volume (done, see Volumes). Choice names sit in type-5 `Enum*` blobs we cannot read yet; they are mapped by
+  changing them in Sound Blaster Command and running `examples/watch.rs` (output, DAC filter, Smart Volume mode
+  done). Still under "Advanced": speaker setup bitmask, `HPLoadSelect`, equalizer "Active Preset".
 - **Watched while using Sound Blaster Command (2026-12-31):** `SelectOutput` (16777217.15) 0 = headphones,
   1 = speakers. On every output switch SB Command loads a stored profile per output (SpeakerConfig, effect
   levels, effect switches, DTS, HPLoadSelect, HPOutputSelect). SpeakerConfig: headphones `0x80000000` (or
@@ -146,6 +146,9 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
   a click on the selected item moves nothing, so the log alone is ambiguous). SB Command shows changes of it
   live. Creative's own type list in
   `SndCrUSB.DLL` (None, FastRolloff, SlowRolloff, MinimumPhase, …) is for all devices and not the AE-5 Plus order.
+- Smart Volume `Mode` (268435460.2): 0 = Normal, 1 = Loud, 2 = Night. SB Command shows mode and strength as one
+  slider (below 0 Night, 0..100 Normal with strength, above 100 Loud); the strength is "not applicable" in
+  Loud and Night (2026-12-31).
 - Windows catalog is matched by class `CtHdaMgr` + adapter name, because the class is shared by Creative's HDA
   cards. Control names are `<feature>.<param>`. Windows-only features get their own ids (`level.*`, `delay.*`,
   `invert.*`, `encoder.*`, `scout.on`, `echo.*`).
