@@ -3,7 +3,7 @@
 //!
 //! Only the AE-5 Plus is tested. The AE-5 uses the same driver path.
 
-use super::{Catalog, Equalizer, Feature, Group, Section, Unit};
+use super::{careful, feature, percent, with_unit, Catalog, Equalizer, Group, Section, Unit};
 use crate::model::CardInfo;
 
 /// Codec subsystem ids, from the driver's quirk table.
@@ -22,30 +22,6 @@ pub fn find(card: &CardInfo) -> Option<(&'static str, &'static Catalog)> {
         .iter()
         .find(|(id, _)| *id == subsystem)
         .map(|(_, name)| (*name, &AE5))
-}
-
-const fn feature(id: &'static str, label: &'static str, control: &'static str) -> Feature {
-    Feature {
-        id,
-        label,
-        control,
-        unit: Unit::Auto,
-        confirm_increase: false,
-    }
-}
-
-const fn with_unit(mut feature: Feature, unit: Unit) -> Feature {
-    feature.unit = unit;
-    feature
-}
-
-const fn careful(mut feature: Feature) -> Feature {
-    feature.confirm_increase = true;
-    feature
-}
-
-const fn percent(id: &'static str, label: &'static str, control: &'static str) -> Feature {
-    with_unit(feature(id, label, control), Unit::Percent)
 }
 
 static AE5: Catalog = Catalog {
@@ -321,21 +297,11 @@ static AE5: Catalog = Catalog {
             "eq.band0", "eq.band1", "eq.band2", "eq.band3", "eq.band4", "eq.band5", "eq.band6",
             "eq.band7", "eq.band8", "eq.band9",
         ],
+        preamp: None,
         driver_preset: Some((PRESET_CONTROL, 0)),
         zero: 24,
-        // The driver's presets, rounded to the 1 dB steps of the bands.
-        presets: &[
-            ("Flat", &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
-            ("Acoustic", &[0, 1, 2, 0, 0, 0, 0, 2, 2, 2]),
-            ("Classical", &[0, 6, 6, 3, 0, 0, 0, 0, 3, 3]),
-            ("Country", &[-1, 0, 1, 1, 1, 0, 0, 2, 3, 4]),
-            ("Dance", &[-1, 2, 3, 4, -1, -1, 0, 0, 4, 4]),
-            ("Jazz", &[0, 0, 1, 4, 4, 4, 0, 1, 3, 3]),
-            ("New Age", &[0, 2, 2, 0, 0, 0, 1, 2, 2, 2]),
-            ("Pop", &[-2, 0, 2, 2, 0, -1, -1, 0, 3, 6]),
-            ("Rock", &[-1, -1, 1, 2, -1, -1, 0, 0, 4, 4]),
-            ("Vocal", &[-2, -1, -1, 0, 3, 4, 3, 0, 0, 1]),
-        ],
+        presets: super::CREATIVE_EQ_PRESETS,
+        sbcommand: None,
     }),
     requires: &[
         ("surround", "fx.on"),

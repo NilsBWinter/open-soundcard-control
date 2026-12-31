@@ -5,6 +5,7 @@ use serde::Serialize;
 use crate::catalog::{self, Catalog, Equalizer, Unit};
 use crate::model::{CardInfo, ControlKey, Error, Interface, Kind, RawControl, Result, Scale};
 use crate::platform::Card;
+use crate::sbcommand;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Snapshot {
@@ -56,6 +57,37 @@ pub struct Mixer {
     card: Box<dyn Card>,
     info: CardInfo,
     catalog: Option<&'static Catalog>,
+    /// Sound Blaster Command's presets, read once when the card is opened.
+    imported: Vec<sbcommand::Preset>,
+}
+
+/// An equalizer preset for the current output, in dB.
+#[derive(Debug, Clone, PartialEq)]
+struct Preset {
+    name: String,
+    preamp: Option<f64>,
+    bands: Vec<f64>,
+}
+
+/// Where `db` lies on a band control: by its dB scale, else one step per dB
+/// counted from `zero`.
+fn position(kind: &Kind, scale: Option<&Scale>, zero: i64, db: f64) -> i64 {
+    match (kind, scale) {
+        (Kind::Range { min, max, .. }, Some(s)) if s.unit == "dB" && s.high > s.low => {
+            min + ((db - s.low) / (s.high - s.low) * (max - min) as f64).round() as i64
+        }
+        _ => zero + db.round() as i64,
+    }
+}
+
+/// The inverse of [`position`].
+fn decibels(kind: &Kind, scale: Option<&Scale>, zero: i64, value: i64) -> f64 {
+    match (kind, scale) {
+        (Kind::Range { min, max, .. }, Some(s)) if s.unit == "dB" && max > min => {
+            s.low + (value - min) as f64 / (max - min) as f64 * (s.high - s.low)
+        }
+        _ => (value - zero) as f64,
+    }
 }
 
 /// Lists the cards, using proper names for known ones.
@@ -81,10 +113,15 @@ impl Mixer {
     pub fn new(card: Box<dyn Card>) -> Self {
         let catalog = catalog::find(card.info()).map(|(_, catalog)| catalog);
         let info = with_proper_name(card.info().clone());
+        let imported = catalog
+            .and_then(|catalog| catalog.equalizer?.sbcommand)
+            .map(|sbcommand| sbcommand::equalizer_presets(sbcommand.product))
+            .unwrap_or_default();
         Self {
             card,
             info,
             catalog,
+            imported,
         }
     }
 
@@ -103,13 +140,13 @@ impl Mixer {
                         // show what is there instead of failing.
                         let key = ControlKey::mixer(feature.control);
                         let position = controls.iter().position(|c| c.key == key)?;
-                        let control = controls.swap_remove(position);
+                        let control = feature.present(controls.swap_remove(position));
                         Some(FeatureView {
                             id: feature.id.into(),
                             label: feature.label.into(),
                             unit: feature.unit,
                             confirm_increase: feature.confirm_increase,
-                            scale: control.scale.filter(|_| feature.unit == Unit::Auto),
+                            scale: control.scale,
                             kind: control.kind,
                             values: control.values,
                             writable: control.writable,
@@ -138,7 +175,7 @@ impl Mixer {
         let equalizer = self
             .catalog
             .and_then(|catalog| catalog.equalizer)
-            .and_then(|equalizer| equalizer_view(&equalizer, &sections));
+            .and_then(|equalizer| self.equalizer_view(&equalizer, &sections));
 
         let hidden = self.catalog.map_or(&[][..], |catalog| catalog.hidden);
         controls.retain(|control| !hidden.contains(&control.key.name.as_str()));
@@ -159,25 +196,133 @@ impl Mixer {
                 return self.set_band(&equalizer, band, values);
             }
         }
-        let key = self.key(id)?;
-        let values = self.card.control(&key)?.sanitize(values)?;
+        // Choices named by the catalog also limit what may be written.
+        let (key, control) = self.presented(id)?;
+        let values = control.sanitize(values)?;
         self.card.write(&key, &values)
+    }
+
+    /// The control behind a feature, as the catalog presents it.
+    fn presented(&self, id: &str) -> Result<(ControlKey, RawControl)> {
+        let key = self.key(id)?;
+        let mut control = self.card.control(&key)?;
+        if let Some(feature) = self.catalog.and_then(|catalog| catalog.feature(id)) {
+            control = feature.present(control);
+        }
+        Ok((key, control))
     }
 
     pub fn apply_equalizer_preset(&self, name: &str) -> Result<()> {
         let no_preset = || Error::NoSuchPreset(name.into());
         let equalizer = self.equalizer().ok_or_else(no_preset)?;
-        let (_, gains) = equalizer
-            .presets
-            .iter()
-            .find(|(preset, _)| *preset == name)
+        let preset = self
+            .presets(&equalizer)
+            .into_iter()
+            .find(|preset| preset.name == name)
             .ok_or_else(no_preset)?;
-        let values: Vec<i64> = gains.iter().map(|gain| equalizer.zero + gain).collect();
+        let values = equalizer
+            .bands
+            .iter()
+            .zip(&preset.bands)
+            .map(|(id, db)| {
+                let (_, control) = self.presented(id)?;
+                Ok(position(
+                    &control.kind,
+                    control.scale.as_ref(),
+                    equalizer.zero,
+                    *db,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if let (Some(id), Some(db)) = (equalizer.preamp, preset.preamp) {
+            let (key, control) = self.presented(id)?;
+            let target = position(&control.kind, control.scale.as_ref(), equalizer.zero, db);
+            // Raising it can be loud, so only the user does that, when asked.
+            if control
+                .values
+                .first()
+                .is_some_and(|current| target <= *current)
+            {
+                self.card.write(&key, &control.sanitize(&[target])?)?;
+            }
+        }
         self.write_equalizer(&equalizer, &values)
     }
 
     fn equalizer(&self) -> Option<Equalizer> {
         self.catalog?.equalizer
+    }
+
+    /// The presets on offer: Sound Blaster Command's for the current output
+    /// if it is installed, else the catalog's.
+    fn presets(&self, equalizer: &Equalizer) -> Vec<Preset> {
+        if let Some(sbcommand) = equalizer.sbcommand {
+            let output = self
+                .presented(sbcommand.output)
+                .ok()
+                .and_then(|(_, control)| usize::try_from(*control.values.first()?).ok())
+                .and_then(|index| sbcommand.settings.get(index).copied());
+            let imported: Vec<Preset> = self
+                .imported
+                .iter()
+                .filter_map(|preset| {
+                    let setting = output
+                        .and_then(|output| preset.settings.iter().find(|s| s.output == output))
+                        .or(preset.settings.first())?;
+                    (setting.bands.len() == equalizer.bands.len()).then(|| Preset {
+                        name: preset.name.clone(),
+                        preamp: setting.preamp,
+                        bands: setting.bands.clone(),
+                    })
+                })
+                .collect();
+            if !imported.is_empty() {
+                return imported;
+            }
+        }
+        equalizer
+            .presets
+            .iter()
+            .map(|(name, gains)| Preset {
+                name: name.to_string(),
+                preamp: None,
+                bands: gains.iter().map(|gain| *gain as f64).collect(),
+            })
+            .collect()
+    }
+
+    fn equalizer_view(
+        &self,
+        equalizer: &Equalizer,
+        sections: &[SectionView],
+    ) -> Option<EqualizerView> {
+        let gains = equalizer
+            .bands
+            .iter()
+            .map(|id| {
+                sections
+                    .iter()
+                    .flat_map(|section| &section.groups)
+                    .flat_map(|group| &group.features)
+                    .find(|feature| feature.id == *id)
+                    .map(|f| decibels(&f.kind, f.scale.as_ref(), equalizer.zero, f.values[0]))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let presets = self.presets(equalizer);
+        // Within half a step of 0.1 dB.
+        let matches = |preset: &Preset| {
+            preset.bands.len() == gains.len()
+                && preset
+                    .bands
+                    .iter()
+                    .zip(&gains)
+                    .all(|(a, b)| (a - b).abs() < 0.05)
+        };
+        Some(EqualizerView {
+            bands: equalizer.bands.iter().map(|id| id.to_string()).collect(),
+            active: presets.iter().find(|p| matches(p)).map(|p| p.name.clone()),
+            presets: presets.into_iter().map(|preset| preset.name).collect(),
+        })
     }
 
     fn set_band(&self, equalizer: &Equalizer, band: usize, values: &[i64]) -> Result<()> {
@@ -221,13 +366,13 @@ impl Mixer {
             let control = self.card.control(&key)?;
             let target = control.sanitize(&[*value])?;
             if control.values == target {
-                // One step off, small enough not to be heard.
-                let detour = if target[0] < equalizer.zero {
-                    target[0] + 1
-                } else {
-                    target[0] - 1
-                };
-                self.card.write(&key, &control.sanitize(&[detour])?)?;
+                // One step quieter (louder only at the bottom of the range),
+                // small enough not to be heard.
+                let mut detour = control.sanitize(&[target[0] - 1])?;
+                if detour == target {
+                    detour = control.sanitize(&[target[0] + 1])?;
+                }
+                self.card.write(&key, &detour)?;
             }
             self.card.write(&key, &target)?;
         }
@@ -240,34 +385,6 @@ impl Mixer {
         }
         parse_raw_id(id).ok_or_else(|| Error::NoSuchControl(id.into()))
     }
-}
-
-fn equalizer_view(equalizer: &Equalizer, sections: &[SectionView]) -> Option<EqualizerView> {
-    let gains = equalizer
-        .bands
-        .iter()
-        .map(|id| {
-            sections
-                .iter()
-                .flat_map(|section| &section.groups)
-                .flat_map(|group| &group.features)
-                .find(|feature| feature.id == *id)
-                .map(|feature| feature.values[0] - equalizer.zero)
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(EqualizerView {
-        bands: equalizer.bands.iter().map(|id| id.to_string()).collect(),
-        presets: equalizer
-            .presets
-            .iter()
-            .map(|(n, _)| n.to_string())
-            .collect(),
-        active: equalizer
-            .presets
-            .iter()
-            .find(|(_, preset)| **preset == gains[..])
-            .map(|(name, _)| name.to_string()),
-    })
 }
 
 fn raw_id(key: &ControlKey) -> String {

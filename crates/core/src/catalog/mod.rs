@@ -3,8 +3,9 @@
 //! the "Advanced" section.
 
 mod ca0132;
+mod soundcore;
 
-use crate::model::CardInfo;
+use crate::model::{CardInfo, Scale};
 
 /// How a value is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -12,10 +13,41 @@ use crate::model::CardInfo;
 pub enum Unit {
     /// Plain number, or dB when the driver reports a scale.
     Auto,
+    /// A 0..100 control, or a 0..1 scale shown as 0..100 %.
     Percent,
     /// The control counts in steps of 10 Hz.
     TenHertz,
     Degrees,
+    /// The scale's numbers are dB.
+    Decibel,
+    /// The scale's numbers are Hz.
+    Hertz,
+    /// The scale's numbers are ms.
+    Milliseconds,
+    /// The scale's numbers are seconds; shown in ms.
+    Seconds,
+}
+
+impl Unit {
+    /// The scale to show for a control with this unit.
+    pub fn scale(self, scale: Option<Scale>) -> Option<Scale> {
+        let named = |scale: Scale, factor: f64, unit: &str| Scale {
+            low: scale.low * factor,
+            high: scale.high * factor,
+            unit: unit.into(),
+        };
+        let scale = scale?;
+        match self {
+            Unit::Auto => Some(scale),
+            // A dB scale of a percent control is not what the user sets.
+            Unit::Percent if scale.unit.is_empty() => Some(named(scale, 100.0, "%")),
+            Unit::Percent | Unit::TenHertz | Unit::Degrees => None,
+            Unit::Decibel => Some(named(scale, 1.0, "dB")),
+            Unit::Hertz => Some(named(scale, 1.0, "Hz")),
+            Unit::Milliseconds => Some(named(scale, 1.0, "ms")),
+            Unit::Seconds => Some(named(scale, 1000.0, "ms")),
+        }
+    }
 }
 
 /// One control with its meaning.
@@ -29,6 +61,59 @@ pub struct Feature {
     pub unit: Unit,
     /// Ask before raising this (it can make headphones suddenly loud).
     pub confirm_increase: bool,
+    /// Names for the values 0, 1, … of an integer control whose driver gives
+    /// none. Empty: use the driver's kind.
+    pub choices: &'static [&'static str],
+}
+
+impl Feature {
+    /// The control as this feature presents it.
+    pub fn present(&self, mut control: crate::model::RawControl) -> crate::model::RawControl {
+        if !self.choices.is_empty() {
+            control.kind = crate::model::Kind::Choice {
+                items: self.choices.iter().map(|c| c.to_string()).collect(),
+            };
+            control.scale = None;
+        }
+        control.scale = self.unit.scale(control.scale);
+        control
+    }
+}
+
+const fn feature(id: &'static str, label: &'static str, control: &'static str) -> Feature {
+    Feature {
+        id,
+        label,
+        control,
+        unit: Unit::Auto,
+        confirm_increase: false,
+        choices: &[],
+    }
+}
+
+const fn choice(
+    id: &'static str,
+    label: &'static str,
+    control: &'static str,
+    choices: &'static [&'static str],
+) -> Feature {
+    let mut feature = feature(id, label, control);
+    feature.choices = choices;
+    feature
+}
+
+const fn with_unit(mut feature: Feature, unit: Unit) -> Feature {
+    feature.unit = unit;
+    feature
+}
+
+const fn careful(mut feature: Feature) -> Feature {
+    feature.confirm_increase = true;
+    feature
+}
+
+const fn percent(id: &'static str, label: &'static str, control: &'static str) -> Feature {
+    with_unit(feature(id, label, control), Unit::Percent)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -51,12 +136,29 @@ pub struct Section {
 pub struct Equalizer {
     /// Feature ids of the bands, lowest frequency first.
     pub bands: &'static [&'static str],
+    /// Feature id of the preamp, which presets may lower but never raise.
+    pub preamp: Option<&'static str>,
     /// Control that selects a preset inside the driver, and its neutral item.
     pub driver_preset: Option<(&'static str, i64)>,
-    /// Value of a band at 0 dB, with one step per dB.
+    /// Value of a band at 0 dB, with one step per dB. Only used for bands
+    /// without a dB scale.
     pub zero: i64,
     /// Name and gain in dB per band.
     pub presets: &'static [(&'static str, &'static [i64])],
+    /// Offer Sound Blaster Command's presets instead, if it is installed.
+    pub sbcommand: Option<SbCommandPresets>,
+}
+
+/// Where Sound Blaster Command keeps a card's equalizer presets, and which
+/// of their per-output settings applies.
+#[derive(Debug, Clone, Copy)]
+pub struct SbCommandPresets {
+    /// Product folder name, e.g. `AE5Plus`.
+    pub product: &'static str,
+    /// Feature id of the output switch.
+    pub output: &'static str,
+    /// Setting type per value of the output switch, e.g. `["Headphone", "Speaker"]`.
+    pub settings: &'static [&'static str],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -84,7 +186,53 @@ impl Catalog {
 
 /// The catalog for a card and the card's proper name, if it is a known one.
 pub fn find(card: &CardInfo) -> Option<(&'static str, &'static Catalog)> {
-    ca0132::find(card)
+    ca0132::find(card).or_else(|| soundcore::find(card))
+}
+
+/// Equalizer presets of Creative's drivers, in dB per band from 31 Hz to 16 kHz.
+/// Taken from the Linux driver, rounded to 1 dB steps.
+pub(crate) const CREATIVE_EQ_PRESETS: &[(&str, &[i64])] = &[
+    ("Flat", &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ("Acoustic", &[0, 1, 2, 0, 0, 0, 0, 2, 2, 2]),
+    ("Classical", &[0, 6, 6, 3, 0, 0, 0, 0, 3, 3]),
+    ("Country", &[-1, 0, 1, 1, 1, 0, 0, 2, 3, 4]),
+    ("Dance", &[-1, 2, 3, 4, -1, -1, 0, 0, 4, 4]),
+    ("Jazz", &[0, 0, 1, 4, 4, 4, 0, 1, 3, 3]),
+    ("New Age", &[0, 2, 2, 0, 0, 0, 1, 2, 2, 2]),
+    ("Pop", &[-2, 0, 2, 2, 0, -1, -1, 0, 3, 6]),
+    ("Rock", &[-1, -1, 1, 2, -1, -1, 0, 0, 4, 4]),
+    ("Vocal", &[-2, -1, -1, 0, 3, 4, 3, 0, 0, 1]),
+];
+
+#[cfg(test)]
+#[test]
+fn units_name_the_scale() {
+    let scale = |low, high, unit: &str| {
+        Some(Scale {
+            low,
+            high,
+            unit: unit.into(),
+        })
+    };
+    assert_eq!(
+        Unit::Percent.scale(scale(0.0, 1.0, "")),
+        scale(0.0, 100.0, "%")
+    );
+    // ALSA percent controls keep showing their raw 0..100.
+    assert_eq!(Unit::Percent.scale(scale(-30.0, 0.0, "dB")), None);
+    assert_eq!(
+        Unit::Seconds.scale(scale(0.0, 0.015, "")),
+        scale(0.0, 15.0, "ms")
+    );
+    assert_eq!(
+        Unit::Hertz.scale(scale(10.0, 1000.0, "")),
+        scale(10.0, 1000.0, "Hz")
+    );
+    assert_eq!(
+        Unit::Auto.scale(scale(-24.0, 24.0, "dB")),
+        scale(-24.0, 24.0, "dB")
+    );
+    assert_eq!(Unit::Decibel.scale(None), None);
 }
 
 pub(crate) fn requirement(catalog: Option<&Catalog>, group: &str) -> Option<String> {

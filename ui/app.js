@@ -253,16 +253,27 @@ const groupOf = (id) =>
 
 function equalizer(g) {
   const { bands, presets } = snapshot.equalizer;
-  const buttons = presets.map((name) =>
-    el("button", {
-      onclick: () => {
-        pending.set("equalizer-preset", () => invoke("apply_equalizer_preset", { name }));
-        flush();
-      },
-    }, name));
-  updaters.set("equalizer-presets", () =>
-    buttons.forEach((button, index) =>
-      button.setAttribute("aria-pressed", String(presets[index] === snapshot.equalizer.active))));
+  const apply = (name) => {
+    pending.set("equalizer-preset", () => invoke("apply_equalizer_preset", { name }));
+    flush();
+  };
+  let chooser;
+  if (presets.length > 12) {
+    // Long lists (such as Sound Blaster Command's) fit better in a menu.
+    const custom = el("option", { value: "", disabled: true }, "Custom");
+    const select = el("select", { "aria-label": "Presets", onchange: () => apply(select.value) },
+      custom, ...presets.map((name) => el("option", { value: name }, name)));
+    updaters.set("equalizer-presets", () => {
+      select.value = snapshot.equalizer.active ?? "";
+    });
+    chooser = select;
+  } else {
+    const buttons = presets.map((name) => el("button", { onclick: () => apply(name) }, name));
+    updaters.set("equalizer-presets", () =>
+      buttons.forEach((button, index) =>
+        button.setAttribute("aria-pressed", String(presets[index] === snapshot.equalizer.active))));
+    chooser = el("div", { class: "choices presets", role: "group", "aria-label": "Presets" }, ...buttons);
+  }
 
   const columns = bands.map((id) => {
     const f = feature(id);
@@ -278,7 +289,7 @@ function equalizer(g) {
 
   return el("section", { class: "group wide" },
     el("header", {}, el("h2", {}, "Presets")),
-    el("div", { class: "choices presets", role: "group", "aria-label": "Presets" }, ...buttons),
+    chooser,
     el("div", { class: "bands" }, ...columns),
     el("p", { class: "help" }, "Gain in dB per frequency in Hz."));
 }
