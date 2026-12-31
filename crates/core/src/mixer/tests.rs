@@ -252,3 +252,18 @@ fn catalog_ids_and_controls_are_unique() {
     controls.dedup();
     assert_eq!((ids.len(), controls.len()), (count, count));
 }
+
+#[test]
+fn decibels_follow_the_scale_or_count_from_zero() {
+    let kind = range(0, 480);
+    let scale = Scale {
+        low: -24.0,
+        high: 24.0,
+        unit: "dB".into(),
+    };
+    assert_eq!(position(&kind, Some(&scale), 0, 2.5), 265);
+    assert!((decibels(&kind, Some(&scale), 0, 265) - 2.5).abs() < 1e-9);
+    // Without a dB scale: one step per dB from `zero`, as on the CA0132.
+    assert_eq!(position(&range(0, 48), None, 24, -3.0), 21);
+    assert_eq!(decibels(&range(0, 48), None, 24, 21), -3.0);
+}

@@ -18,11 +18,12 @@ use std::thread;
 use std::time::Instant;
 
 use windows::Win32::Devices::FunctionDiscovery::{
-    PKEY_DeviceInterface_FriendlyName, PKEY_Device_FriendlyName,
+    PKEY_DeviceInterface_FriendlyName, PKEY_Device_DeviceDesc, PKEY_Device_FriendlyName,
 };
 use windows::Win32::Foundation::{E_ACCESSDENIED, PROPERTYKEY, REGDB_E_CLASSNOTREG};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    eCapture, eRender, EDataFlow, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE,
+    eCapture, eRender, EDataFlow, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE,
     DEVICE_STATEMASK_ALL, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
@@ -117,6 +118,11 @@ const BOOL: u32 = 1;
 const U32: u32 = 2;
 const I32: u32 = 3;
 
+/// Attribute bit of parameters that are not settings: lists, actions,
+/// internal state and live status (AE-5 Plus report, 2026-12-31). Status
+/// values also carry 0x2. Such parameters are treated as read-only.
+const NOT_A_SETTING: u32 = 0x1;
+
 /// The endpoint property that names the SoundCore class, per card family.
 const CLASS_KEYS: &[(&str, PROPERTYKEY)] = &[
     (
@@ -194,8 +200,11 @@ fn with_com<T: Send + 'static>(job: impl FnOnce() -> Result<T> + Send + 'static)
 // ---------------------------------------------------------------- endpoints
 
 struct Endpoint {
+    device: IMMDevice,
     id: String,
     name: String,
+    /// The endpoint's own name without the card's, e.g. "What U Hear".
+    description: String,
     /// The sound card the endpoint belongs to.
     adapter: String,
     state: u32,
@@ -228,12 +237,14 @@ fn endpoints(flow: EDataFlow, states: DEVICE_STATE) -> Result<Vec<Endpoint>> {
             endpoints.push(Endpoint {
                 id,
                 name: property(&PKEY_Device_FriendlyName).unwrap_or_default(),
+                description: property(&PKEY_Device_DeviceDesc).unwrap_or_default(),
                 adapter: property(&PKEY_DeviceInterface_FriendlyName).unwrap_or_default(),
                 state: device.GetState().map(|s| s.0).unwrap_or_default(),
                 classes: CLASS_KEYS
                     .iter()
                     .filter_map(|(family, key)| Some((*family, property(key)?)))
                     .collect(),
+                device,
             });
         }
         Ok(endpoints)
@@ -297,6 +308,115 @@ struct Session {
     context: u32,
     /// Listed once: the driver's list does not change while the card is open.
     params: Option<Vec<(FeatureInfo, ParamInfo)>>,
+    /// Windows' volume of the card's output.
+    render: Option<IAudioEndpointVolume>,
+    /// The card's name, to find its inputs.
+    adapter: String,
+}
+
+// ------------------------------------------------------------------- volume
+//
+// SoundCore has no volumes: those are Windows' own, per endpoint. Each
+// endpoint of the card becomes two controls, `<prefix>:volume` (0..100 %, as
+// in Windows) and `<prefix>:on` (not muted). The prefix is `render` for the
+// card's output and `capture:<endpoint name>` for each input, e.g.
+// `capture:What U Hear`.
+
+const RENDER: &str = "render";
+const CAPTURE: &str = "capture:";
+
+fn is_volume(key: &ControlKey) -> bool {
+    key.name.starts_with("render:") || key.name.starts_with(CAPTURE)
+}
+
+fn volume_key(prefix: &str, what: &str) -> ControlKey {
+    ControlKey {
+        interface: Iface::Mixer,
+        name: format!("{prefix}:{what}"),
+        index: 0,
+    }
+}
+
+/// SAFETY: COM must be initialized on this thread.
+unsafe fn activate(device: &IMMDevice) -> Option<IAudioEndpointVolume> {
+    device.Activate(CLSCTX_ALL, None).ok()
+}
+
+impl Session {
+    /// Prefix, name and volume of each endpoint of the card.
+    fn volumes(&self) -> Vec<(String, String, IAudioEndpointVolume)> {
+        let mut list = Vec::new();
+        if let Some(render) = &self.render {
+            list.push((RENDER.to_owned(), "Output".to_owned(), render.clone()));
+        }
+        // Inputs come and go with plugged-in microphones, so look each time.
+        for endpoint in endpoints(eCapture, DEVICE_STATE_ACTIVE).unwrap_or_default() {
+            if endpoint.adapter != self.adapter || endpoint.description.is_empty() {
+                continue;
+            }
+            // SAFETY: the session lives on its card's COM thread.
+            if let Some(volume) = unsafe { activate(&endpoint.device) } {
+                let prefix = format!("{CAPTURE}{}", endpoint.description);
+                list.push((prefix, endpoint.description, volume));
+            }
+        }
+        list
+    }
+
+    fn volume_controls(&self) -> Vec<RawControl> {
+        let mut controls = Vec::new();
+        for (prefix, name, volume) in self.volumes() {
+            // SAFETY: the session lives on its card's COM thread.
+            let (Ok(level), Ok(mute)) = (unsafe { volume.GetMasterVolumeLevelScalar() }, unsafe {
+                volume.GetMute()
+            }) else {
+                continue;
+            };
+            controls.push(RawControl {
+                key: volume_key(&prefix, "volume"),
+                label: format!("Windows volume: {name}"),
+                kind: Kind::Range {
+                    min: 0,
+                    max: 100,
+                    step: 1,
+                },
+                values: vec![(f64::from(level) * 100.0).round() as i64],
+                writable: true,
+                scale: None,
+            });
+            controls.push(RawControl {
+                key: volume_key(&prefix, "on"),
+                label: format!("Windows volume: {name} on"),
+                kind: Kind::Toggle,
+                values: vec![i64::from(!mute.as_bool())],
+                writable: true,
+                scale: None,
+            });
+        }
+        controls
+    }
+
+    fn write_volume(&self, key: &ControlKey, value: i64) -> Result<()> {
+        let (prefix, what) = key.name.rsplit_once(':').ok_or_else(|| missing(key))?;
+        let (.., volume) = self
+            .volumes()
+            .into_iter()
+            .find(|(p, ..)| p == prefix)
+            .ok_or_else(|| missing(key))?;
+        // SAFETY: the session lives on its card's COM thread. A null event
+        // context marks the change as ours.
+        unsafe {
+            match what {
+                "volume" => volume.SetMasterVolumeLevelScalar(
+                    value.clamp(0, 100) as f32 / 100.0,
+                    std::ptr::null(),
+                ),
+                "on" => volume.SetMute(value == 0, std::ptr::null()),
+                _ => return Err(missing(key)),
+            }
+        }
+        .map_err(|e| error("IAudioEndpointVolume", e))
+    }
 }
 
 /// SAFETY for the helpers below: `core` must belong to this thread.
@@ -361,7 +481,13 @@ fn float_steps(info: &ParamInfo) -> Option<(f64, f64, i64)> {
     if !valid {
         return None;
     }
-    let step = f64::from(float(info.step_size));
+    let mut step = f64::from(float(info.step_size));
+    // The driver keeps any value; its step is only the step of Creative's
+    // sliders, and Creative's equalizer presets use half dB. So gains (ranges
+    // around 0) get tenths.
+    if low < 0.0 && high > 0.0 && step >= 1.0 {
+        step /= 10.0;
+    }
     let steps = if step > 0.0 {
         ((high - low) / step).round()
     } else {
@@ -436,8 +562,7 @@ fn control(feature: &FeatureInfo, info: &ParamInfo, value: ParamValue) -> Option
         ),
         kind,
         values: vec![current],
-        // The driver reports no write protection we know how to read yet.
-        writable: true,
+        writable: info.param_attributes & NOT_A_SETTING == 0,
         scale,
     })
 }
@@ -464,6 +589,7 @@ impl Session {
                     controls.extend(control(feature, info, value));
                 }
             }
+            controls.extend(self.volume_controls());
             Ok(controls)
         }
     }
@@ -481,6 +607,13 @@ impl Session {
     }
 
     fn control(&mut self, key: &ControlKey) -> Result<RawControl> {
+        if is_volume(key) {
+            return self
+                .volume_controls()
+                .into_iter()
+                .find(|control| control.key == *key)
+                .ok_or_else(|| missing(key));
+        }
         if self.params.is_none() {
             self.controls()?;
         }
@@ -493,11 +626,14 @@ impl Session {
     }
 
     fn write(&mut self, key: &ControlKey, values: &[i64]) -> Result<()> {
+        let value = *values.first().ok_or_else(|| missing(key))?;
+        if is_volume(key) {
+            return self.write_volume(key, value);
+        }
         if self.params.is_none() {
             self.controls()?;
         }
         let (_, info) = self.info(key)?;
-        let value = *values.first().ok_or_else(|| missing(key))?;
         let raw = match info.param_type {
             BOOL if value != 0 => 0xffff_ffff,
             BOOL => 0,
@@ -569,6 +705,9 @@ impl WindowsCard {
                     core,
                     context,
                     params: None,
+                    // SAFETY: as above.
+                    render: unsafe { activate(&endpoint.device) },
+                    adapter: endpoint.adapter.clone(),
                 };
                 Ok((com, session, info))
             };
@@ -842,6 +981,8 @@ fn report_class(out: &mut String, class: &str, adapter: &str, endpoint: &str) {
             core: core.clone(),
             context: current,
             params: None,
+            render: None,
+            adapter: adapter.to_owned(),
         };
         let first = session.controls().map(|c| c.len());
         let first_time = session_start.elapsed();
@@ -911,6 +1052,12 @@ mod tests {
         assert_eq!(shown.values, [30]);
         assert_eq!(shown.scale.unwrap().low, -12.0);
 
+        // Gains get tenths of the driver's step.
+        let gain = info(FLOAT, bits(-24.0), bits(24.0), bits(1.0));
+        assert_eq!(float_steps(&gain), Some((-24.0, 24.0, 480)));
+        let frequency = info(FLOAT, bits(10.0), bits(1000.0), bits(1.0));
+        assert_eq!(float_steps(&frequency), Some((10.0, 1000.0, 990)));
+
         // Without a usable step the range is cut into 1000 steps.
         let level = info(FLOAT, bits(0.0), bits(1.0), bits(0.0));
         assert_eq!(float_steps(&level), Some((0.0, 1.0, 1000)));
@@ -939,6 +1086,15 @@ mod tests {
         let toggle = info(BOOL, 0, 1, 1);
         let shown = control(&feature(), &toggle, value(BOOL, 0xffff_ffff)).unwrap();
         assert_eq!((shown.kind, shown.values), (Kind::Toggle, vec![1]));
+        assert!(shown.writable);
+
+        let mut status = info(U32, 0, u32::MAX, 1);
+        status.param_attributes = 0x3;
+        assert!(
+            !control(&feature(), &status, value(U32, 7))
+                .unwrap()
+                .writable
+        );
 
         assert!(control_is_hidden(info(5, 0, 0, 0)));
         assert!(control_is_hidden(info(U32, 4, 4, 1)));

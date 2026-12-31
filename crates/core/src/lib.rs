@@ -8,5 +8,6 @@ pub mod catalog;
 pub mod mixer;
 pub mod model;
 pub mod platform;
+pub mod sbcommand;
 
 pub use model::{Error, Result};
