@@ -33,11 +33,14 @@ const clamp = (value, { min, max }) => Math.min(max, Math.max(min, value));
 function format(feature, value) {
   const { min, max } = feature.kind;
   value = clamp(value, feature.kind);
-  if (feature.db_range) {
-    const [low, high] = feature.db_range;
-    const db = low + ((value - min) / (max - min)) * (high - low);
-    const digits = Number.isInteger((high - low) / (max - min)) ? 0 : 1;
-    return `${db > 0 ? "+" : ""}${db.toFixed(digits)} dB`;
+  if (feature.scale) {
+    const { low, high, unit } = feature.scale;
+    const shown = low + ((value - min) / (max - min)) * (high - low);
+    // As many decimals as one step needs.
+    const stepSize = Math.abs(high - low) / (max - min);
+    const digits = stepSize >= 1 ? 0 : Math.min(3, Math.ceil(-Math.log10(stepSize) - 1e-9));
+    const sign = unit === "dB" && shown > 0 ? "+" : "";
+    return `${sign}${shown.toFixed(digits)}${unit ? ` ${unit}` : ""}`;
   }
   switch (feature.unit) {
     case "percent": return `${value} %`;
@@ -335,13 +338,24 @@ async function start() {
     $("cards").disabled = !cards.length;
     if (cards.length) await open(cards[0].id);
     else showEmpty("No sound card found", navigator.userAgent.includes("Windows")
-      ? "This version cannot control sound cards on Windows yet. That is the next step."
+      ? "On Windows the app needs Creative's driver for the card. Use “Save report” to see what the driver offers."
       : "Check that the card is installed and that its driver is loaded.");
   } catch (error) {
     showEmpty("Could not list the sound cards", String(error));
   }
 }
 
+async function saveReport() {
+  try {
+    const path = await invoke("save_report");
+    $("notice").textContent = `Report saved: ${path}`;
+    $("notice").hidden = false;
+  } catch (error) {
+    showError(`Could not save the report: ${error}`);
+  }
+}
+
+$("report").addEventListener("click", saveReport);
 $("cards").addEventListener("change", () => open($("cards").value));
 listen("changed", ({ payload }) => {
   // Ignore news while the user's own changes are still on their way.

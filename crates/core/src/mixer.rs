@@ -3,7 +3,7 @@
 use serde::Serialize;
 
 use crate::catalog::{self, Catalog, Equalizer, Unit};
-use crate::model::{CardInfo, ControlKey, Error, Interface, Kind, RawControl, Result};
+use crate::model::{CardInfo, ControlKey, Error, Interface, Kind, RawControl, Result, Scale};
 use crate::platform::Card;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -40,7 +40,7 @@ pub struct FeatureView {
     pub values: Vec<i64>,
     pub writable: bool,
     pub unit: Unit,
-    pub db_range: Option<(f64, f64)>,
+    pub scale: Option<Scale>,
     pub confirm_increase: bool,
 }
 
@@ -109,7 +109,7 @@ impl Mixer {
                             label: feature.label.into(),
                             unit: feature.unit,
                             confirm_increase: feature.confirm_increase,
-                            db_range: control.db_range.filter(|_| feature.unit == Unit::Auto),
+                            scale: control.scale.filter(|_| feature.unit == Unit::Auto),
                             kind: control.kind,
                             values: control.values,
                             writable: control.writable,
@@ -325,14 +325,14 @@ fn raw_feature(control: RawControl) -> FeatureView {
     FeatureView {
         id: raw_id(&control.key),
         label: match control.key.index {
-            0 => control.key.name,
-            index => format!("{} {}", control.key.name, index + 1),
+            0 => control.label,
+            index => format!("{} {}", control.label, index + 1),
         },
         kind: control.kind,
         values: control.values,
         writable: control.writable,
         unit: Unit::Auto,
-        db_range: control.db_range,
+        scale: control.scale,
         confirm_increase: false,
     }
 }

@@ -5,11 +5,13 @@ An open control panel for sound cards, for Linux and Windows. It aims to cover w
 
 | | Linux (ALSA) | Windows |
 |---|---|---|
-| Sound BlasterX AE-5 Plus | works, tested | planned |
+| Sound BlasterX AE-5 Plus | works, tested | first test version |
 | Sound BlasterX AE-5 | should work, untested | planned |
 | Other cards | basic: all driver controls on the "Advanced" page | planned |
 
-On Windows the app currently starts but cannot control a card yet.
+On Windows the app is a first test version: with Creative's driver installed it lists every
+setting the driver offers on the "Advanced" page. "Save report" writes all of them to a text file,
+which helps to build proper pages for each card.
 
 What works on the AE-5 Plus: output and headphone gain, DAC filter, Surround, Crystalizer, Bass,
 Smart Volume, Dialog+, 10-band equalizer with presets, speaker setup with bass redirection and

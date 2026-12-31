@@ -10,3 +10,7 @@ pub fn list_cards() -> Result<Vec<CardInfo>> {
 pub fn open_card(id: &str) -> Result<Box<dyn Card>> {
     Err(Error::NoSuchCard(id.into()))
 }
+
+pub fn report() -> String {
+    "This system has no backend yet.\n".into()
+}

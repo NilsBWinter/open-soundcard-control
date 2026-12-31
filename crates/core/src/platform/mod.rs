@@ -16,9 +16,29 @@ pub trait Card: Send {
 #[cfg(target_os = "linux")]
 mod alsa;
 #[cfg(target_os = "linux")]
-pub use alsa::{list_cards, open_card};
+use alsa as backend;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use self::windows as backend;
+
+#[cfg(not(any(target_os = "linux", windows)))]
 mod unsupported;
-#[cfg(not(target_os = "linux"))]
-pub use unsupported::{list_cards, open_card};
+#[cfg(not(any(target_os = "linux", windows)))]
+use unsupported as backend;
+
+pub use backend::{list_cards, open_card};
+
+/// A plain-text description of every card and control the system offers, so
+/// that support for a card can be added without having it.
+pub fn report() -> String {
+    format!(
+        "Open Soundcard Control {} report\nSystem: {} {}, {}-bit app\n\n{}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        usize::BITS,
+        backend::report()
+    )
+}
