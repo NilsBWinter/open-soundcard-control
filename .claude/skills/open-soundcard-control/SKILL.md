@@ -136,6 +136,11 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
   Tested 2026-12-31: applying them from our app works, and SB Command follows.
 - The driver keeps any float (a band read +10.1 dB; Creative's presets use 2.5); its step is only Creative's
   slider step. So Windows gains (ranges around 0) get 0.1 steps, and presets are applied in dB via the scale.
+- **Volumes** are Windows' endpoint volumes (`IAudioEndpointVolume`), owned by the card's COM thread:
+  raw controls `render:volume|on` for the card's output and `capture:<endpoint name>:volume|on` for each active
+  input of the same adapter (`What U Hear`, `Microphone` when plugged in), 0..100 % like Windows. SB Command's
+  "headphone gain" slider is this volume (no SoundCore value moved, 2026-12-31); the driver keeps one per output.
+  `HPLoadSelect` (0..4) changes with the output, meaning still open.
 - Windows catalog is matched by class `CtHdaMgr` + adapter name, because the class is shared by Creative's HDA
   cards. Control names are `<feature>.<param>`. Windows-only features get their own ids (`level.*`, `delay.*`,
   `invert.*`, `encoder.*`, `scout.on`, `echo.*`).
@@ -181,5 +186,7 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 - 2026-12-31: Development continues inside Windows too, so Windows builds are checked locally, not only in CI.
 - 2026-12-31: Unknown choice names are mapped, not guessed; until then the control stays under "Advanced".
   A catalog feature can name the choices of an integer control (`choice(...)`); they also limit writes.
+- 2026-12-31: `confirm_increase` on a slider asks when one change raises it by more than a tenth of its range
+  (a click on the track); dragging does not ask. Before, only choices asked.
 - 2026-12-31: Sound Blaster Command's presets are read at runtime from its folders, not shipped (user). Applying
   a preset may lower the preamp but never raises it.

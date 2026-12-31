@@ -60,6 +60,15 @@ static AE5_PLUS: Catalog = Catalog {
                     ],
                 },
                 Group {
+                    id: "master",
+                    label: "Volume",
+                    help: "Windows' volume of the card. The driver keeps one per output, so it changes when the output does.",
+                    features: &[
+                        feature("master.on", "On", "render:on"),
+                        careful(percent("master.volume", "Volume", "render:volume")),
+                    ],
+                },
+                Group {
                     id: "encoder",
                     label: "Surround encoding",
                     help: "Encodes multichannel sound for an AV receiver on the optical output. Use one at a time.",
@@ -236,6 +245,24 @@ static AE5_PLUS: Catalog = Catalog {
             label: "Recording",
             groups: &[
                 Group {
+                    id: "input",
+                    label: "Microphone",
+                    help: "Windows' recording level. Shown while a microphone is plugged in.",
+                    features: &[
+                        feature("input.on", "On", "capture:Microphone:on"),
+                        percent("input.volume", "Level", "capture:Microphone:volume"),
+                    ],
+                },
+                Group {
+                    id: "loopback",
+                    label: "What U Hear",
+                    help: "Lets apps record what the card is playing.",
+                    features: &[
+                        feature("loopback.on", "On", "capture:What U Hear:on"),
+                        percent("loopback.volume", "Level", "capture:What U Hear:volume"),
+                    ],
+                },
+                Group {
                     id: "voice",
                     label: "Microphone effects",
                     help: "Main switch for noise reduction, echo cancellation, microphone Smart Volume and the voice changer (CrystalVoice).",
@@ -364,8 +391,11 @@ mod tests {
     }
 
     #[test]
-    fn controls_are_soundcore_ids() {
+    fn controls_are_soundcore_ids_or_windows_volumes() {
         for feature in AE5_PLUS.features() {
+            if feature.control.starts_with("render:") || feature.control.starts_with("capture:") {
+                continue;
+            }
             let (feature_id, param) = feature.control.split_once('.').unwrap();
             assert!(feature_id.parse::<u32>().is_ok() && param.parse::<u32>().is_ok());
         }

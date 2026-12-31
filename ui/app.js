@@ -124,10 +124,23 @@ function slider(f, channel, label) {
     type: "range", min: `${min}`, max: `${max}`, step: `${step}`,
     "aria-label": label,
     disabled: !f.writable,
-    oninput: () => {
+    oninput: async () => {
+      const target = input.valueAsNumber;
+      const current = feature(f.id).values[channel ?? 0];
+      // Dragging moves in small steps; a big jump up (a click on the track)
+      // asks first where that can be loud.
+      if (f.confirm_increase && target - current > (max - min) / 10) {
+        update();
+        const ok = await confirm(
+          `Raise the ${f.label.toLowerCase()} to ${format(f, target)}?`,
+          "This can be much louder. Take your headphones off or turn the volume down first.",
+          "Raise",
+        );
+        if (!ok) return;
+      }
       const values = [...feature(f.id).values];
-      if (channel == null) values.fill(input.valueAsNumber);
-      else values[channel] = input.valueAsNumber;
+      if (channel == null) values.fill(target);
+      else values[channel] = target;
       feature(f.id).values = values;
       for (const update of updaters.values()) update();
       send(f.id, values);
