@@ -1,0 +1,14 @@
+[package]
+name = "soundcard-core"
+description = "Card catalog and platform access for Open Soundcard Control (no UI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+alsa-sys = "0.6"
