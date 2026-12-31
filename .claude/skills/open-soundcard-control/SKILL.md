@@ -113,6 +113,8 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 - When testing on the real card: save `amixer -c N contents` first, compare afterwards, and never raise volume or
   headphone gain. Someone may be wearing the headphones.
 - WebKitGTK and WebView2 differ. Vertical sliders are rotated ones for that reason.
+- `bundle.category` in `tauri.conf.json` takes Tauri's names (`Music`, `Utility`), not freedesktop names: `AudioVideo` fails the
+  installer build only. Check bundling locally with `cargo tauri build --bundles deb` (only CI can build the Windows installer).
 
 ## Roadmap
 

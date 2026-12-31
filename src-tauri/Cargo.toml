@@ -7,9 +7,9 @@ license.workspace = true
 repository.workspace = true
 
 [build-dependencies]
-tauri-build = "2"
+tauri-build = { version = "2", features = [] }
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 soundcard-core = { path = "../crates/core" }
-tauri = "2"
+tauri = { version = "2", features = [] }
