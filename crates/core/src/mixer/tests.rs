@@ -275,6 +275,9 @@ fn profiles_restore_settings_but_ask_before_raising() {
         Some("Games")
     );
 
+    let exported = mixer.export_profile("Games").unwrap();
+    assert_eq!(mixer.import_profile(&exported).unwrap(), "Games (2)");
+
     mixer.rename_profile("Games", "Music").unwrap();
     mixer.delete_profile("Music").unwrap();
     assert!(mixer.apply_profile("Music", true).is_err());

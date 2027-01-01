@@ -20,6 +20,8 @@ pub enum Error {
     NotFound(String),
     #[error("there is already one named \"{0}\"")]
     Exists(String),
+    #[error("cannot import: {0}")]
+    InvalidFile(String),
     #[error("could not save: {0}")]
     Storage(String),
     #[error("no sound card \"{0}\"")]

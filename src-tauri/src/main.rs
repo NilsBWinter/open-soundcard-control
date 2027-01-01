@@ -105,6 +105,53 @@ fn rename_profile(app: State<App>, name: &str, new_name: &str) -> Result<Snapsho
     app.change(|mixer| mixer.rename_profile(name, new_name))
 }
 
+/// Writes the profile to the documents folder and returns the file's path.
+#[tauri::command(async)]
+fn export_profile(handle: AppHandle, app: State<App>, name: &str) -> Result<String, String> {
+    let text = {
+        let current = app.current();
+        let open = current.as_ref().ok_or("no sound card is open")?;
+        open.mixer
+            .export_profile(name)
+            .map_err(|error| error.to_string())?
+    };
+    let folder = documents(&handle)?;
+    // Characters Windows does not allow in file names.
+    let base: String = name
+        .chars()
+        .map(|c| {
+            if "<>:\"/\\|?*".contains(c) || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let file = soundcard_core::profiles::free_name(&base, |n| {
+        folder.join(format!("{n}.profile.json")).exists()
+    });
+    let path = folder.join(format!("{file}.profile.json"));
+    std::fs::write(&path, text).map_err(|error| error.to_string())?;
+    Ok(path.display().to_string())
+}
+
+#[derive(serde::Serialize)]
+struct ProfileImported {
+    snapshot: Snapshot,
+    name: String,
+}
+
+/// Adds a profile from the text of an exported file.
+#[tauri::command(async)]
+fn import_profile(app: State<App>, text: &str) -> Result<ProfileImported, String> {
+    let mut name = String::new();
+    let snapshot = app.change(|mixer| {
+        name = mixer.import_profile(text)?;
+        Ok(())
+    })?;
+    Ok(ProfileImported { snapshot, name })
+}
+
 #[tauri::command(async)]
 fn delete_profile(app: State<App>, name: &str) -> Result<Snapshot, String> {
     app.change(|mixer| mixer.delete_profile(name))
@@ -118,14 +165,18 @@ fn delete_equalizer_preset(app: State<App>, name: &str) -> Result<Snapshot, Stri
 /// Writes the diagnostic report to the documents folder and returns its path.
 #[tauri::command(async)]
 fn save_report(app: AppHandle) -> Result<String, String> {
-    let folder = app
-        .path()
-        .document_dir()
-        .or_else(|_| app.path().home_dir())
-        .map_err(|error| error.to_string())?;
+    let folder = documents(&app)?;
     let path = folder.join(format!("open-soundcard-control-report-{}.txt", timestamp()));
     std::fs::write(&path, soundcard_core::platform::report()).map_err(|error| error.to_string())?;
     Ok(path.display().to_string())
+}
+
+/// The documents folder, else the home folder.
+fn documents(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .document_dir()
+        .or_else(|_| app.path().home_dir())
+        .map_err(|error| error.to_string())
 }
 
 /// UTC time as `YYYYMMDD-HHMMSS`.
@@ -196,6 +247,8 @@ fn main() {
             apply_profile,
             rename_profile,
             delete_profile,
+            export_profile,
+            import_profile,
             save_report
         ])
         .setup(|app| {

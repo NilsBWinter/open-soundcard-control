@@ -157,6 +157,26 @@ impl Mixer {
         self.profiles.rename(old, new)
     }
 
+    /// The profile as the text of a file of its own.
+    pub fn export_profile(&self, name: &str) -> Result<String> {
+        let profile = self
+            .profiles
+            .get(name)
+            .ok_or_else(|| crate::Error::NotFound(name.into()))?;
+        Ok(crate::profiles::export(profile, &self.info.name))
+    }
+
+    /// Adds a profile from an exported file, renamed if the name is taken,
+    /// and returns the name it got.
+    pub fn import_profile(&mut self, text: &str) -> Result<String> {
+        let mut profile = crate::profiles::import(text)?;
+        profile.name =
+            crate::profiles::free_name(&profile.name, |n| self.profiles.get(n).is_some());
+        let name = profile.name.clone();
+        self.profiles.put(profile)?;
+        Ok(name)
+    }
+
     pub fn delete_profile(&mut self, name: &str) -> Result<()> {
         self.profiles.remove(name)
     }

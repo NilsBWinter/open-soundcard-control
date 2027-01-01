@@ -384,6 +384,25 @@ async function renameProfile(name) {
   if (newName && newName !== name) queue("profile", () => invoke("rename_profile", { name, newName }));
 }
 
+async function exportProfile(name) {
+  try {
+    notice(`Profile exported: ${await invoke("export_profile", { name })}`);
+  } catch (error) {
+    showError(`Could not export the profile: ${error}`);
+  }
+}
+
+async function importProfile(file) {
+  // Profiles are a few kB; anything big is not one.
+  if (file.size > 1_000_000) return showError(`Cannot import: “${file.name}” is not a profile.`);
+  const text = await file.text();
+  queue("profile", async () => {
+    const { snapshot: next, name } = await invoke("import_profile", { text });
+    notice(`Profile imported: ${name}`);
+    return next;
+  });
+}
+
 async function deleteProfile(name) {
   if (await confirm(`Delete “${name}”?`, "The card keeps its settings as they are.", "Delete")) {
     queue("profile", () => invoke("delete_profile", { name }));
@@ -392,6 +411,14 @@ async function deleteProfile(name) {
 
 function profilesPage() {
   const { names } = snapshot.profiles;
+  const picker = el("input", {
+    type: "file", accept: ".json,application/json", hidden: true,
+    onchange: () => {
+      const [file] = picker.files;
+      picker.value = "";
+      if (file) importProfile(file);
+    },
+  });
   const rows = names.map((name) => {
     const state = el("span", { class: "state" });
     const use = el("button", { onclick: () => useProfile(name) }, "Use");
@@ -404,6 +431,7 @@ function profilesPage() {
       el("span", { class: "name" }, name), state,
       el("div", { class: "choices" }, use,
         el("button", { onclick: () => renameProfile(name) }, "Rename"),
+        el("button", { onclick: () => exportProfile(name) }, "Export"),
         el("button", { onclick: () => deleteProfile(name) }, "Delete")));
   });
   return el("div", { class: "groups" }, el("section", { class: "group wide" },
@@ -418,7 +446,9 @@ function profilesPage() {
       el("button", {
         class: "link",
         onclick: () => saveProfile(names.includes(snapshot.profiles.active) ? snapshot.profiles.active : null),
-      }, "Save current settings as a profile…"))));
+      }, "Save current settings as a profile…"),
+      el("button", { class: "link", onclick: () => picker.click() }, "Import a profile…"),
+      picker)));
 }
 
 function render() {
