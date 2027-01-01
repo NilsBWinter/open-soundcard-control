@@ -47,6 +47,7 @@ impl FakeCard {
                 &[0],
             ),
             control(PRESET, choice(&["Flat", "Rock"]), &[0]),
+            control("Output Select", choice(&["Speakers", "Headphones"]), &[0]),
             control("Something: new", Kind::Toggle, &[0]),
         ];
         controls.extend(
@@ -117,8 +118,12 @@ fn known_card_gets_its_name_and_sections() {
     let snapshot = FakeCard::ae5().mixer().snapshot().unwrap();
     assert!(snapshot.known);
     assert_eq!(snapshot.card.name, "Sound BlasterX AE-5 Plus");
-    let gain = &section(&snapshot, "playback").groups[0].features[0];
-    assert_eq!(gain.id, "headphone.gain");
+    let gain = section(&snapshot, "playback")
+        .groups
+        .iter()
+        .flat_map(|group| &group.features)
+        .find(|feature| feature.id == "headphone.gain")
+        .unwrap();
     assert!(gain.confirm_increase);
 }
 
@@ -148,7 +153,7 @@ fn unknown_card_still_shows_every_control() {
         .iter()
         .map(|g| g.features.len())
         .sum();
-    assert_eq!((snapshot.sections.len(), count), (1, 16));
+    assert_eq!((snapshot.sections.len(), count), (1, 17));
 }
 
 #[test]
@@ -281,6 +286,49 @@ fn profiles_restore_settings_but_ask_before_raising() {
     mixer.rename_profile("Games", "Music").unwrap();
     mixer.delete_profile("Music").unwrap();
     assert!(mixer.apply_profile("Music", true).is_err());
+}
+
+#[test]
+fn profiles_follow_the_output() {
+    let card = FakeCard::ae5();
+    let mut mixer = card.mixer();
+    mixer.set("eq.band0", &[30]).unwrap();
+    mixer.save_profile("Phones").unwrap();
+    mixer.set("eq.band0", &[24]).unwrap();
+    mixer
+        .set_output_profile("Headphones", Some("Phones"))
+        .unwrap();
+    assert!(mixer.set_output_profile("Nowhere", None).is_err());
+    assert!(mixer.set_output_profile("Speakers", Some("Nope")).is_err());
+
+    // Opening the card applies nothing.
+    assert!(mixer.follow_output().is_none());
+    assert!(mixer.follow_output().is_none());
+    mixer.set("output.select", &[1]).unwrap();
+    let (name, applied) = mixer.follow_output().unwrap();
+    assert_eq!(
+        (name.as_str(), applied.unwrap()),
+        ("Phones", Applied::default())
+    );
+    assert_eq!(card.values("EQ Band0 Playback Volume"), [30]);
+    // A profile switches settings, never the output.
+    assert_eq!(card.values("Output Select"), [1]);
+    // Without a profile for the speakers nothing changes.
+    mixer.set("output.select", &[0]).unwrap();
+    assert!(mixer.follow_output().is_none());
+
+    mixer.rename_profile("Phones", "Cans").unwrap();
+    let outputs = mixer.snapshot().unwrap().profiles.unwrap().outputs;
+    assert_eq!(outputs[1].profile.as_deref(), Some("Cans"));
+    mixer.delete_profile("Cans").unwrap();
+    let outputs = mixer.snapshot().unwrap().profiles.unwrap().outputs;
+    assert_eq!(
+        outputs
+            .iter()
+            .map(|o| o.profile.clone())
+            .collect::<Vec<_>>(),
+        [None, None]
+    );
 }
 
 #[test]

@@ -364,6 +364,7 @@ static AE5_PLUS: Catalog = Catalog {
     ],
     hidden: &[],
     outside_profiles: &["output.select", "output.auto", "master.on", "master.volume"],
+    output: Some("output.select"),
 };
 
 #[cfg(test)]

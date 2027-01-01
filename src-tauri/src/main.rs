@@ -105,6 +105,23 @@ fn rename_profile(app: State<App>, name: &str, new_name: &str) -> Result<Snapsho
     app.change(|mixer| mixer.rename_profile(name, new_name))
 }
 
+/// A profile applied because the output changed.
+#[derive(Clone, serde::Serialize)]
+struct ProfileFollowed {
+    name: String,
+    applied: Applied,
+}
+
+/// Chooses the profile an output switches to; no profile for none.
+#[tauri::command(async)]
+fn set_output_profile(
+    app: State<App>,
+    output: &str,
+    profile: Option<&str>,
+) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.set_output_profile(output, profile))
+}
+
 /// Writes the profile to the documents folder and returns the file's path.
 #[tauri::command(async)]
 fn export_profile(handle: AppHandle, app: State<App>, name: &str) -> Result<String, String> {
@@ -210,14 +227,21 @@ fn watch(app: &AppHandle) {
         let visible = app.get_webview_window("main").is_some_and(|window| {
             window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
         });
-        if !visible {
-            continue;
-        }
         let state = app.state::<App>();
         let mut current = state.current();
         let Some(open) = current.as_mut() else {
             continue;
         };
+        // Also while hidden: the output may be switched from elsewhere.
+        if let Some((name, result)) = open.mixer.follow_output() {
+            let _ = match result {
+                Ok(applied) => app.emit("profile-applied", ProfileFollowed { name, applied }),
+                Err(error) => app.emit("profile-failed", format!("{name}: {error}")),
+            };
+        }
+        if !visible {
+            continue;
+        }
         // Emitting only fails while the app is closing.
         match open.mixer.snapshot() {
             Ok(now) if now != open.shown => {
@@ -248,6 +272,7 @@ fn main() {
             rename_profile,
             delete_profile,
             export_profile,
+            set_output_profile,
             import_profile,
             save_report
         ])

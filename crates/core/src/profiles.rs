@@ -24,6 +24,23 @@ impl Named for Profile {
     }
 }
 
+/// The profile to use when the card switches to an output.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutputProfile {
+    /// The output as the card names it, e.g. "Headphones".
+    pub output: String,
+    pub profile: String,
+}
+
+impl Named for OutputProfile {
+    fn name(&self) -> &str {
+        &self.output
+    }
+    fn set_name(&mut self, name: String) {
+        self.output = name;
+    }
+}
+
 /// What tells an exported profile apart from any other JSON file.
 const KIND: &str = "open-soundcard-control profile";
 

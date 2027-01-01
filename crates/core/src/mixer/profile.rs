@@ -5,7 +5,7 @@ use serde::Serialize;
 use super::{Mixer, SectionView};
 use crate::catalog::Feature;
 use crate::model::{Kind, Result, Scale};
-use crate::profiles::Profile;
+use crate::profiles::{OutputProfile, Profile};
 use crate::store::clean_name;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -13,6 +13,14 @@ pub struct ProfilesView {
     pub names: Vec<String>,
     /// The profile the card currently matches.
     pub active: Option<String>,
+    /// The card's outputs and the profile each one switches to.
+    pub outputs: Vec<OutputView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OutputView {
+    pub output: String,
+    pub profile: Option<String>,
 }
 
 /// What applying a profile left out.
@@ -154,7 +162,81 @@ impl Mixer {
     }
 
     pub fn rename_profile(&mut self, old: &str, new: &str) -> Result<()> {
-        self.profiles.rename(old, new)
+        self.profiles.rename(old, new)?;
+        let new = clean_name(new)?;
+        for output in self.outputs_using(old) {
+            self.outputs.put(OutputProfile {
+                output,
+                profile: new.clone(),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn outputs_using(&self, profile: &str) -> Vec<String> {
+        self.outputs
+            .items()
+            .iter()
+            .filter(|o| o.profile == profile)
+            .map(|o| o.output.clone())
+            .collect()
+    }
+
+    /// The card's outputs by name, in the order of the output switch.
+    fn output_names(&self) -> Vec<String> {
+        let output = self.catalog.and_then(|catalog| catalog.output);
+        match output.and_then(|id| self.presented(id).ok()) {
+            Some((_, control)) => match control.kind {
+                Kind::Choice { items } => items,
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        }
+    }
+
+    /// The output the card plays on now.
+    fn current_output(&self) -> Option<String> {
+        let id = self.catalog?.output?;
+        let (_, control) = self.presented(id).ok()?;
+        let index = usize::try_from(*control.values.first()?).ok()?;
+        match control.kind {
+            Kind::Choice { items } => items.get(index).cloned(),
+            _ => None,
+        }
+    }
+
+    /// Chooses the profile for an output; `None` for none.
+    pub fn set_output_profile(&mut self, output: &str, profile: Option<&str>) -> Result<()> {
+        if !self.output_names().iter().any(|o| o == output) {
+            return Err(crate::Error::NotFound(output.into()));
+        }
+        match profile {
+            Some(profile) => {
+                if self.profiles.get(profile).is_none() {
+                    return Err(crate::Error::NotFound(profile.into()));
+                }
+                self.outputs.put(OutputProfile {
+                    output: output.into(),
+                    profile: profile.into(),
+                })
+            }
+            None if self.outputs.get(output).is_some() => self.outputs.remove(output),
+            None => Ok(()),
+        }
+    }
+
+    /// Call regularly: when the card has switched to another output since
+    /// the last call, applies that output's profile (without raising) and
+    /// returns its name and what it left out. The first call only looks.
+    pub fn follow_output(&mut self) -> Option<(String, Result<Applied>)> {
+        let now = self.current_output()?;
+        let before = self.last_output.replace(now.clone())?;
+        if before == now {
+            return None;
+        }
+        let profile = self.outputs.get(&now)?.profile.clone();
+        let applied = self.apply_profile(&profile, false);
+        Some((profile, applied))
     }
 
     /// The profile as the text of a file of its own.
@@ -178,7 +260,11 @@ impl Mixer {
     }
 
     pub fn delete_profile(&mut self, name: &str) -> Result<()> {
-        self.profiles.remove(name)
+        self.profiles.remove(name)?;
+        for output in self.outputs_using(name) {
+            self.outputs.remove(&output)?;
+        }
+        Ok(())
     }
 
     pub(super) fn profiles_view(&self, sections: &[SectionView]) -> Option<ProfilesView> {
@@ -228,6 +314,14 @@ impl Mixer {
         Some(ProfilesView {
             names: profiles.iter().map(|p| p.name.clone()).collect(),
             active: profiles.iter().find(|p| matches(p)).map(|p| p.name.clone()),
+            outputs: self
+                .output_names()
+                .into_iter()
+                .map(|output| OutputView {
+                    profile: self.outputs.get(&output).map(|o| o.profile.clone()),
+                    output,
+                })
+                .collect(),
         })
     }
 }

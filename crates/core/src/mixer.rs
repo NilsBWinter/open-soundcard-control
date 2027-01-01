@@ -5,13 +5,13 @@ use serde::Serialize;
 use crate::catalog::{self, Catalog, Equalizer, Unit};
 use crate::model::{CardInfo, ControlKey, Error, Interface, Kind, RawControl, Result, Scale};
 use crate::platform::Card;
-use crate::profiles::Profile;
+use crate::profiles::{OutputProfile, Profile};
 use crate::sbcommand;
 use crate::store::{self, Store};
 use crate::user_presets::UserPreset;
 
 mod profile;
-pub use profile::{Applied, ProfilesView};
+pub use profile::{Applied, OutputView, ProfilesView};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Snapshot {
@@ -71,6 +71,10 @@ pub struct Mixer {
     /// The user's own equalizer presets.
     own: Store<UserPreset>,
     profiles: Store<Profile>,
+    /// The profile per output.
+    outputs: Store<OutputProfile>,
+    /// The output seen by the last `follow_output`.
+    last_output: Option<String>,
 }
 
 /// An equalizer preset for the current output, in dB.
@@ -136,6 +140,8 @@ impl Mixer {
             imported,
             own: Store::default(),
             profiles: Store::default(),
+            outputs: Store::default(),
+            last_output: None,
         }
     }
 
@@ -144,6 +150,7 @@ impl Mixer {
     pub fn with_storage(mut self, folder: &std::path::Path) -> Self {
         self.own = Store::load(folder.join("equalizer-presets.json"));
         self.profiles = Store::load(folder.join("profiles.json"));
+        self.outputs = Store::load(folder.join("output-profiles.json"));
         self
     }
 

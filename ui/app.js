@@ -409,6 +409,28 @@ async function deleteProfile(name) {
   }
 }
 
+function outputsGroup() {
+  const { names, outputs } = snapshot.profiles;
+  if (!outputs.length) return null;
+  const rows = outputs.map(({ output }) => {
+    const select = el("select", {
+      "aria-label": output,
+      onchange: () => queue("profile", () =>
+        invoke("set_output_profile", { output, profile: select.value || null })),
+    }, el("option", { value: "" }, "None"), ...names.map((name) => el("option", { value: name }, name)));
+    updaters.set(`output:${output}`, () => {
+      select.value = snapshot.profiles.outputs.find((o) => o.output === output)?.profile ?? "";
+    });
+    return el("div", { class: "row" }, el("div", { class: "head" }, el("span", {}, output)), select);
+  });
+  return el("section", { class: "group wide" },
+    el("header", {}, el("h2", {}, "Per output")),
+    el("p", { class: "help" },
+      "When the card switches to an output, it uses this profile. " +
+      "Sound Blaster Command, while it runs, also loads its own settings on a switch."),
+    ...rows);
+}
+
 function profilesPage() {
   const { names } = snapshot.profiles;
   const picker = el("input", {
@@ -448,7 +470,8 @@ function profilesPage() {
         onclick: () => saveProfile(names.includes(snapshot.profiles.active) ? snapshot.profiles.active : null),
       }, "Save current settings as a profile…"),
       el("button", { class: "link", onclick: () => picker.click() }, "Import a profile…"),
-      picker)));
+      picker)),
+    outputsGroup());
 }
 
 function render() {
@@ -549,5 +572,18 @@ listen("changed", ({ payload }) => {
   // Ignore news while the user's own changes are still on their way.
   if (snapshot && !sending && payload.card.id === snapshot.card.id) accept(payload);
 });
+listen("profile-applied", async ({ payload: { name, applied } }) => {
+  notice(`Output switched: now using “${name}”.` +
+    (applied.failed.length ? ` The card did not take: ${applied.failed.join(", ")}.` : ""));
+  if (applied.held_back.length) {
+    const ok = await confirm(
+      `Also raise ${applied.held_back.join(", ")}?`,
+      `“${name}” has these louder than they are now. Take your headphones off or turn the volume down first.`,
+      "Raise",
+    );
+    if (ok) queue("profile", async () => (await invoke("apply_profile", { name, raise: true })).snapshot);
+  }
+});
+listen("profile-failed", ({ payload }) => showError(`Could not switch the profile: ${payload}`));
 listen("card-lost", ({ payload }) => showEmpty("The sound card is gone", payload));
 start();

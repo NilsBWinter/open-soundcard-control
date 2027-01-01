@@ -172,6 +172,8 @@ pub struct Catalog {
     /// Feature ids a profile leaves alone: the output it is meant for, and
     /// what sets the loudness (so that switching a profile never gets louder).
     pub outside_profiles: &'static [&'static str],
+    /// Feature id of the output switch; profiles can follow it.
+    pub output: Option<&'static str>,
 }
 
 impl Catalog {

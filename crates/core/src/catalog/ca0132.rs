@@ -317,6 +317,7 @@ static AE5: Catalog = Catalog {
     // Replaced by our own presets, see `Mixer::write_equalizer`.
     hidden: &[PRESET_CONTROL],
     outside_profiles: &["output.select", "master.on", "master.volume", "headphone.gain"],
+    output: Some("output.select"),
 };
 
 const PRESET_CONTROL: &str = "FX: Equalizer Preset Switch";
