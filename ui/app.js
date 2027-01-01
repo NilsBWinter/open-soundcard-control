@@ -249,17 +249,48 @@ function group(g) {
   const needs = g.requires && feature(g.requires)
     ? el("p", { class: "needs" }, `Has no effect while “${groupOf(g.requires).label}” is off.`)
     : null;
+  // A group that only applies with one item of a choice, such as an output.
+  const [choiceId, item] = g.applies_with ?? [];
+  const with_ = choiceId != null && feature(choiceId)?.kind.items?.[item] != null
+    ? el("p", { class: "needs" },
+        `Only applies while “${feature(choiceId).label}” is “${tidy(feature(choiceId).kind.items[item])}”.`)
+    : null;
   const node = el("section", { class: "group" },
     el("header", {}, el("h2", {}, g.label), main ? toggle(main, g.label) : null),
     g.help ? el("p", { class: "help" }, g.help) : null,
     needs,
-    el("div", { class: "body" }, ...g.features.filter((f) => f !== main).map(row)));
+    with_,
+    el("div", { class: "body" },
+      g.presets ? groupPresets(g) : null,
+      ...g.features.filter((f) => f !== main).map(row)));
   updaters.set(`group:${g.id}`, () => {
     const blocked = needs != null && !feature(g.requires).values[0];
     if (needs) needs.hidden = !blocked;
-    node.classList.toggle("idle", blocked || (main != null && !feature(main.id).values[0]));
+    const elsewhere = with_ != null && feature(choiceId).values[0] !== item;
+    if (with_) with_.hidden = !elsewhere;
+    node.classList.toggle("idle",
+      blocked || elsewhere || (main != null && !feature(main.id).values[0]));
   });
   return node;
+}
+
+/** Ready-made settings of a group, such as the crossover for a speaker type. */
+function groupPresets(g) {
+  const { label, names } = g.presets;
+  const buttons = names.map((name) => el("button", {
+    onclick: () => {
+      pending.set(`group-preset:${g.id}`, () => invoke("apply_group_preset", { group: g.id, name }));
+      flush();
+    },
+  }, name));
+  updaters.set(`group-presets:${g.id}`, () => {
+    const now = snapshot.sections.flatMap((s) => s.groups).find((x) => x.id === g.id);
+    buttons.forEach((button, index) =>
+      button.setAttribute("aria-pressed", String(names[index] === now?.presets?.active)));
+  });
+  return el("div", { class: "row" },
+    el("div", { class: "head" }, el("span", {}, label)),
+    el("div", { class: "choices", role: "group", "aria-label": label }, ...buttons));
 }
 
 const groupOf = (id) =>

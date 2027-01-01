@@ -74,6 +74,11 @@ fn apply_equalizer_preset(app: State<App>, name: &str) -> Result<Snapshot, Strin
 }
 
 #[tauri::command(async)]
+fn apply_group_preset(app: State<App>, group: &str, name: &str) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.apply_group_preset(group, name))
+}
+
+#[tauri::command(async)]
 fn save_equalizer_preset(app: State<App>, name: &str) -> Result<Snapshot, String> {
     app.change(|mixer| mixer.save_equalizer_preset(name))
 }
@@ -265,6 +270,7 @@ fn main() {
             open_card,
             set_feature,
             apply_equalizer_preset,
+            apply_group_preset,
             save_equalizer_preset,
             delete_equalizer_preset,
             save_profile,

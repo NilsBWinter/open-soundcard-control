@@ -95,6 +95,17 @@ impl Card for FakeCard {
 
     fn write(&self, key: &ControlKey, values: &[i64]) -> Result<()> {
         let mut controls = self.controls.lock().unwrap();
+        // Like the AE-5 Plus: no more speakers than the channel layout has.
+        let layout = |c: &RawControl| c.key.name == "16777218.0";
+        if key.name == "16777218.1"
+            && values != [3]
+            && controls.iter().find(|c| layout(c)).map(|c| c.values[0]) == Some(12291)
+        {
+            return Err(Error::System {
+                call: "SetParamValue",
+                message: "wrong parameter".into(),
+            });
+        }
         let control = controls.iter_mut().find(|c| c.key == *key).unwrap();
         if key.name == PRESET {
             *self.playing.lock().unwrap() = if values == [1] { ROCK } else { [24; 10] };
@@ -184,6 +195,101 @@ fn values_are_clamped_checked_and_spread_over_channels() {
         mixer.set("raw:card:0:Headphone Jack", &[0]),
         Err(Error::ReadOnly(_))
     ));
+}
+
+/// An AE-5 Plus on Windows, with only the controls the test needs.
+fn soundcore() -> FakeCard {
+    let mask = range(0, i64::from(u32::MAX));
+    let mut crossover = control("268435488.2", range(0, 990), &[70]);
+    crossover.scale = Some(Scale {
+        low: 10.0,
+        high: 1000.0,
+        unit: String::new(),
+    });
+    let controls = vec![
+        control("16777218.0", mask.clone(), &[258111]),
+        control("16777218.1", mask.clone(), &[63]),
+        control("16777218.2", mask, &[8]),
+        control("16777217.16", range(0, 4), &[1]),
+        control("268435488.0", Kind::Toggle, &[1]),
+        crossover,
+    ];
+    FakeCard {
+        info: CardInfo {
+            id: "{0.0.0.00000000}.{5069bfaa}".into(),
+            name: "Sound BlasterX AE-5 Plus".into(),
+            components: "SoundCore:3C0E7BA7-F9C3-460F-BCBE-FC91A06EF3F3".into(),
+        },
+        controls: Arc::new(Mutex::new(controls)),
+        playing: Arc::new(Mutex::new([24; 10])),
+    }
+}
+
+fn group<'a>(snapshot: &'a Snapshot, id: &str) -> &'a GroupView {
+    snapshot
+        .sections
+        .iter()
+        .flat_map(|section| &section.groups)
+        .find(|group| group.id == id)
+        .unwrap()
+}
+
+#[test]
+fn speaker_setup_is_chosen_by_name_but_written_as_a_mask() {
+    let card = soundcore();
+    let mixer = card.mixer();
+    let snapshot = mixer.snapshot().unwrap();
+    let setup = group(&snapshot, "setup");
+    assert_eq!(setup.features[0].values, [4]);
+    // The factory value 8 is none of Sound Blaster Command's choices.
+    assert_eq!(setup.features[1].values, [-1]);
+    mixer.set("speakers.layout", &[1]).unwrap();
+    assert_eq!(card.values("16777218.1"), [11]);
+    mixer.set("speakers.full_range", &[2]).unwrap();
+    assert_eq!(card.values("16777218.2"), [63]);
+    assert!(mixer.set("speakers.layout", &[5]).is_err());
+    assert!(group(&snapshot, "headphones").features[0].confirm_increase);
+    // The driver keeps a speaker setup only for the speakers output.
+    assert_eq!(setup.applies_with, Some(("output.select".into(), 1)));
+}
+
+#[test]
+fn stereo_also_sets_the_channel_layout_as_sound_blaster_command_does() {
+    let card = soundcore();
+    let mixer = card.mixer();
+    mixer.set("speakers.layout", &[0]).unwrap();
+    assert_eq!(card.values("16777218.0"), [12291]);
+    assert_eq!(card.values("16777218.2"), [3]);
+    mixer.set("speakers.full_range", &[0]).unwrap();
+    // The driver refuses 5.1 speakers in a stereo layout, so the layout
+    // has to change first.
+    mixer.set("speakers.layout", &[4]).unwrap();
+    assert_eq!(card.values("16777218.1"), [63]);
+    assert_eq!(card.values("16777218.0"), [258111]);
+    // Full-range is left as it is for the other layouts.
+    assert_eq!(card.values("16777218.2"), [0]);
+    // On the headphones output the layout control means something else.
+    card.write(&ControlKey::mixer("16777218.0"), &[0x8000_0000])
+        .unwrap();
+    mixer.set("speakers.layout", &[0]).unwrap();
+    assert_eq!(card.values("16777218.0"), [0x8000_0000]);
+}
+
+#[test]
+fn speaker_types_set_the_bass_frequency() {
+    let card = soundcore();
+    let mixer = card.mixer();
+    let presets = |mixer: &Mixer| group(&mixer.snapshot().unwrap(), "bass").presets.clone();
+    let shown = presets(&mixer).unwrap();
+    assert_eq!(shown.label, "Speaker type");
+    assert_eq!(shown.names, ["Desktop", "Bookshelf", "Tower"]);
+    // 80 Hz is Bookshelf.
+    assert_eq!(shown.active.as_deref(), Some("Bookshelf"));
+    mixer.apply_group_preset("bass", "Desktop").unwrap();
+    assert_eq!(card.values("268435488.2"), [140]);
+    assert_eq!(presets(&mixer).unwrap().active.as_deref(), Some("Desktop"));
+    assert!(mixer.apply_group_preset("bass", "Nonsense").is_err());
+    assert!(mixer.apply_group_preset("setup", "Desktop").is_err());
 }
 
 #[test]

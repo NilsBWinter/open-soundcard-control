@@ -318,6 +318,9 @@ static AE5: Catalog = Catalog {
     hidden: &[PRESET_CONTROL],
     outside_profiles: &["output.select", "master.on", "master.volume", "headphone.gain"],
     output: Some("output.select"),
+    presets: &[],
+    linked: &[],
+    applies_with: &[],
 };
 
 const PRESET_CONTROL: &str = "FX: Equalizer Preset Switch";

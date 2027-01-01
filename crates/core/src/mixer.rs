@@ -37,7 +37,20 @@ pub struct GroupView {
     pub help: String,
     /// Id of the toggle that has to be on for this group to do anything.
     pub requires: Option<String>,
+    /// Id of a choice, and the item it needs for this group to apply.
+    pub applies_with: Option<(String, i64)>,
     pub features: Vec<FeatureView>,
+    /// Ready-made settings for this group.
+    pub presets: Option<GroupPresetsView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GroupPresetsView {
+    /// What the presets choose, e.g. "Speaker type".
+    pub label: String,
+    pub names: Vec<String>,
+    /// The preset the group's values match.
+    pub active: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -191,6 +204,8 @@ impl Mixer {
                         label: group.label.into(),
                         help: group.help.into(),
                         requires: catalog::requirement(self.catalog, group.id),
+                        applies_with: catalog::applies_with(self.catalog, group.id),
+                        presets: self.group_presets(group.id, &features),
                         features,
                     });
                 }
@@ -234,7 +249,106 @@ impl Mixer {
         // Choices named by the catalog also limit what may be written.
         let (key, control) = self.presented(id)?;
         let values = control.sanitize(values)?;
-        self.card.write(&key, &values)
+        let Some(catalog) = self.catalog else {
+            return self.card.write(&key, &values);
+        };
+        let choice = values.first().copied();
+        let written = match catalog.feature(id) {
+            Some(feature) => feature.driver_values(values),
+            None => values,
+        };
+        match self.card.write(&key, &written) {
+            Ok(()) => self.write_linked(catalog, id, choice).map(|_| ()),
+            // A driver may refuse a value that does not fit a linked control
+            // yet (the AE-5 Plus refuses 5.1 speakers while the channel
+            // layout is stereo): then the linked controls go first.
+            Err(error) => {
+                if !self.write_linked(catalog, id, choice)? {
+                    return Err(error);
+                }
+                self.card.write(&key, &written)
+            }
+        }
+    }
+
+    /// Writes the controls linked to a choice; returns whether any changed.
+    fn write_linked(&self, catalog: &Catalog, id: &str, choice: Option<i64>) -> Result<bool> {
+        let mut changed = false;
+        for linked in catalog.linked.iter().filter(|linked| linked.feature == id) {
+            let value = choice
+                .and_then(|choice| usize::try_from(choice).ok())
+                .and_then(|choice| linked.values.get(choice).copied());
+            let Some(value) = value.filter(|value| *value != catalog::Linked::KEEP) else {
+                continue;
+            };
+            let key = ControlKey::mixer(linked.control);
+            let control = self.card.control(&key)?;
+            if control.values.first() == Some(&value)
+                || control.values.first() == linked.unless.as_ref()
+            {
+                continue;
+            }
+            self.card.write(&key, &control.sanitize(&[value])?)?;
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    /// Applies one of a group's ready-made settings. What it would raise,
+    /// where raising asks first, is left alone.
+    pub fn apply_group_preset(&self, group: &str, name: &str) -> Result<()> {
+        let settings = self
+            .catalog
+            .into_iter()
+            .flat_map(|catalog| catalog.presets)
+            .filter(|presets| presets.group == group)
+            .flat_map(|presets| presets.presets)
+            .find(|(preset, _)| *preset == name)
+            .map(|(_, settings)| *settings)
+            .ok_or_else(|| Error::NoSuchPreset(name.into()))?;
+        for (id, value) in settings {
+            let (_, control) = self.presented(id)?;
+            let target = profile::target(&control, &[*value]);
+            let louder = target.iter().zip(&control.values).any(|(t, c)| t > c);
+            let careful = self
+                .catalog
+                .and_then(|catalog| catalog.feature(id))
+                .is_some_and(|feature| feature.confirm_increase);
+            if target != control.values && !(careful && louder) {
+                self.set(id, &target)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A group's presets as the UI sees them, with the one the current
+    /// values match.
+    fn group_presets(&self, group: &str, features: &[FeatureView]) -> Option<GroupPresetsView> {
+        let presets = self
+            .catalog?
+            .presets
+            .iter()
+            .find(|presets| presets.group == group)?;
+        let matches = |settings: &[(&str, f64)]| {
+            settings.iter().all(|(id, value)| {
+                features.iter().any(|feature| {
+                    feature.id == *id && profile::target_of(feature, &[*value]) == feature.values
+                })
+            })
+        };
+        Some(GroupPresetsView {
+            label: presets.label.into(),
+            names: presets
+                .presets
+                .iter()
+                .map(|(name, _)| name.to_string())
+                .collect(),
+            active: presets
+                .presets
+                .iter()
+                .find(|(_, settings)| matches(settings))
+                .map(|(name, _)| name.to_string()),
+        })
     }
 
     /// The control behind a feature, as the catalog presents it.
@@ -529,6 +643,8 @@ fn advanced(controls: Vec<RawControl>) -> Option<SectionView> {
             label: label.into(),
             help: help.into(),
             requires: None,
+            applies_with: None,
+            presets: None,
             features: controls.into_iter().map(raw_feature).collect(),
         }
     })

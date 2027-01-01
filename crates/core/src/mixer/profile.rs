@@ -82,6 +82,28 @@ fn fit(values: Vec<i64>, channels: usize) -> Vec<i64> {
     }
 }
 
+/// The values to write for `saved` values in the shown unit.
+pub(super) fn target(control: &crate::model::RawControl, saved: &[f64]) -> Vec<i64> {
+    fit(
+        saved
+            .iter()
+            .map(|value| counted(&control.kind, control.scale.as_ref(), *value))
+            .collect(),
+        control.values.len(),
+    )
+}
+
+/// [`target`] for a feature as the snapshot shows it.
+pub(super) fn target_of(feature: &super::FeatureView, saved: &[f64]) -> Vec<i64> {
+    fit(
+        saved
+            .iter()
+            .map(|value| counted(&feature.kind, feature.scale.as_ref(), *value))
+            .collect(),
+        feature.values.len(),
+    )
+}
+
 impl Mixer {
     /// The catalog's features a profile holds, in the catalog's order (which
     /// puts a mode before its level, as the driver needs).
@@ -139,13 +161,7 @@ impl Mixer {
             if !control.writable {
                 continue;
             }
-            let target = fit(
-                saved
-                    .iter()
-                    .map(|value| counted(&control.kind, control.scale.as_ref(), *value))
-                    .collect(),
-                control.values.len(),
-            );
+            let target = target(&control, saved);
             if target == control.values {
                 continue;
             }
@@ -337,13 +353,7 @@ impl Mixer {
                 if !feature.writable {
                     continue;
                 }
-                let target = fit(
-                    saved
-                        .iter()
-                        .map(|v| counted(&feature.kind, feature.scale.as_ref(), *v))
-                        .collect(),
-                    feature.values.len(),
-                );
+                let target = target_of(feature, saved);
                 // Drivers may report a value outside the range (Wedge Angle).
                 let now: Vec<_> = feature
                     .values

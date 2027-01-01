@@ -3,13 +3,12 @@
 //!
 //! Only the AE-5 Plus is tested (driver 1.0.01.06, Sound Blaster Command 3.5.10).
 //! Choice names are in variable-size parameters that the app cannot read yet,
-//! so they were mapped by switching them in Sound Blaster Command. Integer
-//! values whose meaning is still unknown (speaker setup, `HPLoadSelect`) stay
-//! under "Advanced".
+//! so they were mapped by switching them in Sound Blaster Command. Values
+//! whose meaning is still unknown stay under "Advanced".
 
 use super::{
-    careful, choice, feature, percent, with_unit, Catalog, Equalizer, Feature, Group,
-    SbCommandPresets, Section, Unit,
+    careful, choice, feature, mapped, percent, with_unit, Catalog, Equalizer, Feature, Group,
+    GroupPresets, Linked, SbCommandPresets, Section, Unit,
 };
 use crate::model::CardInfo;
 
@@ -31,7 +30,8 @@ const fn hertz(id: &'static str, label: &'static str, control: &'static str) -> 
 }
 
 // Feature ids:
-//   16777217 Device Control          268435457 CMSS3D Surround
+//   16777217 Device Control          16777218 Processing Control
+//   268435584 Speaker Enhancement    268435457 CMSS3D Surround
 //   268435458 Dialog Plus             268435460 Smart Volume
 //   268435464 Crystalizer             268435472 GraphicEQ
 //   268435488 X-Bass                  268435520 Bass Management
@@ -58,6 +58,24 @@ static AE5_PLUS: Catalog = Catalog {
                             "Mute speakers while headphones are plugged in",
                             "16777217.6",
                         ),
+                    ],
+                },
+                Group {
+                    id: "headphones",
+                    label: "Headphones",
+                    help: "Match the gain to the impedance of your headphones: too high a gain can be harmfully loud. Without “Keep the gain” it goes back to Normal. “Headphones on line out” sends the headphone sound, with its virtual surround, to the line out for an external amplifier, and mutes the headphone jack. The model correction uses the headphone model chosen in Sound Blaster Command.",
+                    // Mapped from a screen recording of Sound Blaster Command
+                    // next to the watch log, 2027-01-01.
+                    features: &[
+                        careful(choice(
+                            "headphone.gain",
+                            "Gain",
+                            "16777217.16",
+                            &["Low (16–31 Ω)", "Normal (32–149 Ω)", "High (150–600 Ω)"],
+                        )),
+                        feature("headphone.keep_gain", "Keep the gain", "16777217.17"),
+                        feature("headphone.line_out", "Headphones on line out", "16777217.19"),
+                        feature("headphone.model", "Model correction", "268435584.0"),
                     ],
                 },
                 Group {
@@ -195,6 +213,33 @@ static AE5_PLUS: Catalog = Catalog {
             id: "speakers",
             label: "Speakers",
             groups: &[
+                Group {
+                    id: "setup",
+                    label: "Speaker setup",
+                    help: "Which speakers are connected. Full-range speakers play deep bass themselves; with bass redirection on, the others hand it to the subwoofer.",
+                    // Bit per speaker as in Windows: FL 1, FR 2, FC 4, LFE 8,
+                    // RL 16, RR 32. Watched in Sound Blaster Command, 2027-01-01.
+                    features: &[
+                        mapped(
+                            choice(
+                                "speakers.layout",
+                                "Configuration",
+                                "16777218.1",
+                                &["Stereo", "2.1", "4.0", "4.1", "5.1"],
+                            ),
+                            &[3, 11, 51, 59, 63],
+                        ),
+                        mapped(
+                            choice(
+                                "speakers.full_range",
+                                "Full-range speakers",
+                                "16777218.2",
+                                &["None", "Front", "Front and surround"],
+                            ),
+                            &[0, 3, 63],
+                        ),
+                    ],
+                },
                 Group {
                     id: "bass_redirection",
                     label: "Bass redirection",
@@ -363,8 +408,53 @@ static AE5_PLUS: Catalog = Catalog {
         ("voicefx", "voice.on"),
     ],
     hidden: &[],
-    outside_profiles: &["output.select", "output.auto", "master.on", "master.volume"],
+    // The speakers and headphones that are connected are no matter of taste,
+    // and the headphone gain sets the loudness.
+    outside_profiles: &[
+        "output.select",
+        "output.auto",
+        "master.on",
+        "master.volume",
+        "headphone.gain",
+        "headphone.keep_gain",
+        "headphone.line_out",
+        "speakers.layout",
+        "speakers.full_range",
+    ],
     output: Some("output.select"),
+    // Sound Blaster Command's speaker types. With a subwoofer they all set
+    // the bass redirection crossover to 80 Hz, so only X-Bass gets them.
+    presets: &[GroupPresets {
+        group: "bass",
+        label: "Speaker type",
+        presets: &[
+            ("Desktop", &[("bass.crossover", 150.0)]),
+            ("Bookshelf", &[("bass.crossover", 80.0)]),
+            ("Tower", &[("bass.crossover", 50.0)]),
+        ],
+    }],
+    // The driver keeps one speaker setup per output and throws away changes
+    // made while the headphones play (2027-01-02).
+    applies_with: &[("setup", "output.select", 1)],
+    // What Sound Blaster Command writes along with the configuration
+    // (watched 2027-01-01); the driver does not do it by itself (2027-01-02).
+    linked: &[
+        // The channel layout, (mask << 12) | mask: stereo or 5.1. On the
+        // headphones output it holds 0x80000000 instead.
+        Linked {
+            feature: "speakers.layout",
+            control: "16777218.0",
+            values: &[12291, 258111, 258111, 258111, 258111],
+            unless: Some(0x8000_0000),
+        },
+        // Stereo speakers are full-range at the front.
+        Linked {
+            feature: "speakers.layout",
+            control: "16777218.2",
+            values: &[3, Linked::KEEP, Linked::KEEP, Linked::KEEP, Linked::KEEP],
+            unless: None,
+        },
+    ],
 };
 
 #[cfg(test)]
@@ -417,5 +507,69 @@ mod tests {
             let (feature_id, param) = feature.control.split_once('.').unwrap();
             assert!(feature_id.parse::<u32>().is_ok() && param.parse::<u32>().is_ok());
         }
+    }
+
+    #[test]
+    fn mapped_choices_and_presets_fit_the_catalog() {
+        for feature in AE5_PLUS.features() {
+            assert!(
+                feature.values.is_empty() || feature.values.len() == feature.choices.len(),
+                "{}",
+                feature.id
+            );
+        }
+        for (group, id, item) in AE5_PLUS.applies_with {
+            let choices = AE5_PLUS.feature(id).unwrap().choices;
+            assert!(
+                usize::try_from(*item).is_ok_and(|item| item < choices.len()),
+                "{group}"
+            );
+        }
+        for linked in AE5_PLUS.linked {
+            let feature = AE5_PLUS.feature(linked.feature).unwrap();
+            assert_eq!(
+                linked.values.len(),
+                feature.choices.len(),
+                "{}",
+                linked.feature
+            );
+        }
+        for presets in AE5_PLUS.presets {
+            let group = AE5_PLUS
+                .sections
+                .iter()
+                .flat_map(|section| section.groups)
+                .find(|group| group.id == presets.group)
+                .unwrap();
+            for (_, settings) in presets.presets {
+                for (id, _) in *settings {
+                    assert!(group.features.iter().any(|f| f.id == *id), "{id}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn speaker_layouts_are_shown_by_name_and_written_as_masks() {
+        use crate::model::{ControlKey, Kind, RawControl};
+        let layout = AE5_PLUS.feature("speakers.layout").unwrap();
+        let raw = |value| RawControl {
+            key: ControlKey::mixer(layout.control),
+            label: "Processing Control: PhysicalSpeakerConfig".into(),
+            kind: Kind::Range {
+                min: 0,
+                max: i64::from(u32::MAX),
+                step: 1,
+            },
+            values: vec![value],
+            writable: true,
+            scale: None,
+        };
+        assert_eq!(layout.present(raw(51)).values, [2]);
+        // A mask none of the choices has is shown as no choice.
+        assert_eq!(layout.present(raw(7)).values, [-1]);
+        let shown = layout.present(raw(63));
+        assert_eq!(layout.driver_values(shown.sanitize(&[1]).unwrap()), [11]);
+        assert!(shown.sanitize(&[5]).is_err());
     }
 }

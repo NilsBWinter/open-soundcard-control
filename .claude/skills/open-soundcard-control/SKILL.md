@@ -81,7 +81,7 @@ with `amixer -c N contents`, add a table in `catalog/`, extend `catalog::find`, 
 |---|---|---|---|
 | Output switch, headphone gain, DAC filter | done | done | Windows "headphone gain" = endpoint volume |
 | SBX effects, 10-band equalizer, factory presets | done | done | Windows: SB Command's presets if installed |
-| Speaker setup, bass redirection, levels | done | bass redirection, levels | Windows speaker setup (bitmask) open |
+| Speaker setup, bass redirection, levels | done | done (4a-1: configuration, full-range, speaker types as X-Bass presets) | |
 | Recording, CrystalVoice effects, voice changer, What U Hear | done | done | Windows voice changer: parameters, no presets yet |
 | Own equalizer presets | done | done | step 3a; beyond SB Command: one list for both outputs |
 | Profiles: save, switch, rename, delete | done (untested) | done | step 3b; Linux not tried on the card yet |
@@ -120,7 +120,7 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
   live status: both read-only. SoundCore has no volumes: master and recording level need the Windows endpoint
   volume (done, see Volumes). Choice names sit in type-5 `Enum*` blobs we cannot read yet; they are mapped by
   changing them in Sound Blaster Command and running `examples/watch.rs` (output, DAC filter, Smart Volume mode
-  done). Still under "Advanced": speaker setup bitmask, `HPLoadSelect`, equalizer "Active Preset".
+  done, and since 4a-1 speaker setup and headphones). Still under "Advanced": `SpeakerConfig` (the driver's channel layout), equalizer "Active Preset".
 - **Watched while using Sound Blaster Command (2026-12-31):** `SelectOutput` (16777217.15) 0 = headphones,
   1 = speakers. On every output switch SB Command loads a stored profile per output (SpeakerConfig, effect
   levels, effect switches, DTS, HPLoadSelect, HPOutputSelect). SpeakerConfig: headphones `0x80000000` (or
@@ -144,6 +144,36 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
   input of the same adapter (`What U Hear`, `Microphone` when plugged in), 0..100 % like Windows. SB Command's
   "headphone gain" slider is this volume (no SoundCore value moved, 2026-12-31); the driver keeps one per output.
   `HPLoadSelect` (0..4) changes with the output, meaning still open.
+- **Speaker and headphone parameters, read 2027-01-01 (step 4 scoping):** Device Control (16777217) also has
+  `HPJackOptimizeHP` (bool), `RetainHPLoadSetting` (bool, true), `HPOutputSelect` (0..1) and `JackStatus` (live).
+  Processing Control (16777218): `SpeakerConfig` (.0), `PhysicalSpeakerConfig` (.1), `SizeSpeakerConfig` (.2),
+  `EnumSpeakerConfig` (type-5 list). Feature 268435584 **Speaker Enhancement**: `Enable`,
+  `BypassAttenuation` (-12..0 dB), preset lists `EnumPreset`/`EnumPreset v2` (656/660 bytes, not decoded) and
+  `Active Preset` (type 5). Speaker Calibrator also has `Center EQ Enable`. SB Command's `SpeakerEqConfigs\*.cfg` (33) hold
+  only a model name and an order (`model audio-technica ATH-M50`, `order 50`; `HPNONE` = `Default`), so the headphone
+  curves are probably the driver's Speaker Enhancement presets.
+- **Speaker setup, watched in SB Command (2027-01-01):** channel bits as in Windows (FL 1, FR 2, FC 4, LFE 8,
+  RL 16, RR 32). SB Command's "Configuration" writes `PhysicalSpeakerConfig`: Stereo 3, 2.1 11, 4.0 51, 4.1 59,
+  5.1 63 (no 7.1 on the AE-5 Plus). `SpeakerConfig` = channel layout of the stream, `(mask << 12) | mask`:
+  stereo `12291`, otherwise 5.1 `258111`; headphones `0x80000000`. Without LFE bit X-Bass replaces Bass Management.
+  `SizeSpeakerConfig` = SB Command's "Full-Range Speakers", mirrored in Bass Management's "Small …" switches:
+  none 0, "Front left and right" 3, plus "Surround Speakers" (only offered with front) 63. Stereo forces 3. A value
+  of 8 was seen once before any change. SB Command's "Speaker Type" is only its own preset for one frequency
+  (confirmed with a screen recording next to the watch log): with a subwoofer Desktop, Bookshelf and Tower set the
+  bass redirection crossover to 80 Hz and Custom shows a slider; without one (Stereo, 4.0) they set the X-Bass
+  frequency: Desktop 150 Hz, Bookshelf 80 Hz, Tower 50 Hz.
+- **Headphones configuration, watched in SB Command (2027-01-01, recording + log):** "Headphone Gain" =
+  `HPLoadSelect` (16777217.16): 0 Low (16–31 Ω), 1 Normal (32–149 Ω), 2 High (150–600 Ω); range 0..4, SB Command
+  offers 0..2. Higher = louder, so raising it must ask first. "Save Headphone Gain Settings" =
+  `RetainHPLoadSetting` (.17; off = gain reverts to Normal). "Apply Headphone Virtualization to Line Out" =
+  `HPOutputSelect` (.19, 1 = on; SB Command: headphones on the headphone jack are then muted). "Selection" (the
+  headphone model): Default -> a model set Speaker Enhancement `Enable` 0 -> 1; switching between models moved
+  nothing readable, so the model is only in the type-5 `Active Preset`. Unchecking the Line Out box also set
+  `Enable` to 0, and checking it again did not restore it (seen once, not understood).
+- The watch tool prints float parameters as slider positions, not in their unit: position = (value - min) / step,
+  so crossover position 70 = 80 Hz (range 10..1000). Read a log with that in mind.
+- Screen recordings from the user can be read without extra software: Windows' `MediaComposition.GetThumbnailAsync`
+  from PowerShell saves frames (script kept in the session scratchpad; a dozen lines of WinRT calls).
 - `DACFilterTypeSelect` (16777217.21, range 0..10): the AE-5 Plus offers 0 = Fast roll-off, 1 = Slow roll-off,
   2 = Minimum phase, SB Command's order (user's mapping, 2026-12-31; a first guess from the watch log was wrong:
   a click on the selected item moves nothing, so the log alone is ambiguous). SB Command shows changes of it
@@ -189,7 +219,10 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 | 3b | Profiles: all settings at once; save, switch, rename, delete (`profiles.rs`, `mixer/profile.rs`) | tested on Windows (`feature/user-presets`) |
 | 3b2 | Profiles: import and export as files | tested on Windows (`feature/user-presets`) |
 | 3c | Switch profiles automatically with the output (`follow_output`, `examples/follow.rs`) | v0.4.0; with SB Command running since v0.4.1, tested |
-| 4 | User-defined speaker and headphone parameters | open, scope to be discussed |
+| 4 | User-defined speaker and headphone parameters | scope agreed (4a, 4b, 4c); 4a in progress (`feature/speaker-headphone`) |
+| 4a | Parity: speaker setup, headphone model, headphone load (`HPLoadSelect`) | 4a-1 built, user test pending; 4a-2 (choosing Creative's headphone model, type-5 `Active Preset`) parked |
+| 4b | Own headphones: correction curve (separate from the EQ), settings from the specifications | open |
+| 4c | Own speaker setups: distances -> delays, levels, polarity; named, usable in profiles | open |
 | 5 | Remaining parity: tray and hotkeys, RGB, direct mode; Linux: Scout Mode, encoder, calibration | open (Windows has Scout Mode, encoders and speaker calibration since v0.3.0) |
 | 6 | More Creative cards, then other manufacturers | open |
 
@@ -231,3 +264,28 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
   differs (only what differs is written), at most 3 times, so two programs cannot undo each other forever. Tested
   with SB Command running: the profile stays, and SB Command adopts our equalizer. A change by the user within
   those 5 s is reset too.
+- 2027-01-01: CI actions moved to Node 24 versions (checkout v7, upload-artifact v7, download-artifact v8); no
+  version bump for a pipeline-only change (user agreed). Merged branches deleted on GitHub.
+- 2027-01-01: Step 4 scope (user): 4a parity first (speaker setup, headphone model, HPLoadSelect, via the watch
+  tool), then 4b own headphones, then 4c own speaker setups (distances in metres -> delays, named setups usable in
+  profiles). The headphone correction curve is a separate setting, not added into the 10-band equalizer. A volume
+  limit per headphone is an expert setting only; the default should come from the headphone's specifications.
+- 2027-01-01: The Windows backend cannot read type-5 values (`ParamValue` holds 4 bytes), so `Active Preset` of
+  Speaker Enhancement is invisible to the watch tool; reading it needs more of `ISoundCore` than we use.
+- 2027-01-02: 4a-1 (user agreed): catalog choices can carry their own driver values (`mapped`, for bit masks),
+  and a catalog can give groups ready-made settings (`GroupPresets`, shown as buttons; raising a careful feature
+  is skipped). Windows gets `speakers.layout`, `speakers.full_range`, a Headphones group with the same
+  `headphone.gain` id as Linux, and SB Command's speaker types as X-Bass presets. Connected hardware and the gain
+  stay outside profiles. Only `PhysicalSpeakerConfig` and `SizeSpeakerConfig` are written; whether the driver
+  then adjusts `SpeakerConfig` and the Small switches by itself, as with SB Command, is the open test. 4a-2 parked.
+- 2027-01-02: Tested from our app: the driver switches X-Bass <-> Bass Management by itself, but leaves
+  `SpeakerConfig` at 5.1 on Stereo. So a catalog can name controls to write along with a choice (`Linked`):
+  Stereo also writes `SpeakerConfig` 12291 (not while it is `0x80000000`, the headphones output) and full-range
+  front; the other layouts write 258111. The user has only headphones for now: speaker sound is untested.
+- 2027-01-02: The driver refuses `PhysicalSpeakerConfig` 63 while `SpeakerConfig` is stereo (error from
+  SetParamValue, nothing changes). So when a choice is refused, `Mixer::set` writes the linked controls first and
+  tries once more (Stereo -> 5.1 needs layout first, 5.1 -> Stereo configuration first).
+- 2027-01-02: The driver keeps one speaker setup per output and throws away changes made while the headphones
+  play. A catalog can say a group only applies with one item of a choice (`applies_with`); the page greys it
+  out with a note otherwise. Windows: speaker setup with Output = Speakers. Switching to full-range is reset by
+  the driver when the channel layout changes.
