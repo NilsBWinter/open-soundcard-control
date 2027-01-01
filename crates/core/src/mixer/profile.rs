@@ -30,6 +30,24 @@ pub struct Applied {
     pub held_back: Vec<String>,
     /// Labels of settings the card did not take.
     pub failed: Vec<String>,
+    /// How many settings were written.
+    #[serde(skip)]
+    pub written: usize,
+}
+
+/// How long after a switch the output's profile is kept in place. Sound
+/// Blaster Command loads its own settings about 0.5 s after a switch.
+const KEEP_FOR: std::time::Duration = std::time::Duration::from_secs(5);
+/// How often within that time the profile is applied again, at most, so
+/// that two programs cannot go on undoing each other.
+const REAPPLY: u8 = 3;
+
+/// A profile applied because the output switched, still being kept.
+#[derive(Debug)]
+pub(super) struct Keeping {
+    profile: String,
+    until: std::time::Instant,
+    left: u8,
 }
 
 /// A value as shown: on the control's scale if it has one.
@@ -138,8 +156,9 @@ impl Mixer {
             }
             // One setting the driver refuses right now (it may not apply in
             // the current mode) must not stop the rest.
-            if self.set(feature.id, &target).is_err() {
-                applied.failed.push(self.long_label(feature));
+            match self.set(feature.id, &target) {
+                Ok(()) => applied.written += 1,
+                Err(_) => applied.failed.push(self.long_label(feature)),
             }
         }
         Ok(applied)
@@ -228,15 +247,46 @@ impl Mixer {
     /// Call regularly: when the card has switched to another output since
     /// the last call, applies that output's profile (without raising) and
     /// returns its name and what it left out. The first call only looks.
+    ///
+    /// For a few seconds after that, a profile that another program changed
+    /// back is applied again, quietly.
     pub fn follow_output(&mut self) -> Option<(String, Result<Applied>)> {
         let now = self.current_output()?;
         let before = self.last_output.replace(now.clone())?;
         if before == now {
+            self.keep_profile();
             return None;
         }
+        self.keeping = None;
         let profile = self.outputs.get(&now)?.profile.clone();
         let applied = self.apply_profile(&profile, false);
+        self.keeping = Some(Keeping {
+            profile: profile.clone(),
+            until: std::time::Instant::now() + KEEP_FOR,
+            left: REAPPLY,
+        });
         Some((profile, applied))
+    }
+
+    fn keep_profile(&mut self) {
+        let Some(keeping) = &mut self.keeping else {
+            return;
+        };
+        if keeping.left == 0 || std::time::Instant::now() > keeping.until {
+            self.keeping = None;
+            return;
+        }
+        let profile = keeping.profile.clone();
+        // Only what differs is written, so this does nothing while the
+        // profile is in place.
+        if self
+            .apply_profile(&profile, false)
+            .is_ok_and(|applied| applied.written > 0)
+        {
+            if let Some(keeping) = &mut self.keeping {
+                keeping.left -= 1;
+            }
+        }
     }
 
     /// The profile as the text of a file of its own.
