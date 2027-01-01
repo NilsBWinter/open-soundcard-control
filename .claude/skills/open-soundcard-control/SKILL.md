@@ -184,7 +184,7 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 | 2 | Windows backend through ISoundCore | done for the AE-5 Plus (2a, 2b) |
 | 2a | Raw SoundCore parameters on "Advanced" + "Save report" (both systems) | v0.2.1, tested on Windows |
 | 2b | Windows catalog: AE-5 Plus pages from the report | v0.3.0 released, tested on the card |
-| 3 | Profiles and user-defined equalizer presets | in progress |
+| 3 | Profiles and user-defined equalizer presets | v0.4.0 (3a, 3b, 3b2, 3c), tested on Windows; PR pending |
 | 3a | Own equalizer presets: save, replace, delete (`user_presets.rs`) | tested on Windows (`feature/user-presets`) |
 | 3b | Profiles: all settings at once; save, switch, rename, delete (`profiles.rs`, `mixer/profile.rs`) | tested on Windows (`feature/user-presets`) |
 | 3b2 | Profiles: import and export as files | tested on Windows (`feature/user-presets`) |
