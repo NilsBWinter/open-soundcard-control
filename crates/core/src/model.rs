@@ -12,6 +12,18 @@ pub enum Error {
     InvalidValue { name: String, value: i64 },
     #[error("no equalizer preset named \"{0}\"")]
     NoSuchPreset(String),
+    #[error("a name needs 1 to 60 characters, not \"{0}\"")]
+    InvalidName(String),
+    #[error("\"{0}\" is the name of a built-in preset; choose another one")]
+    NameTaken(String),
+    #[error("nothing named \"{0}\"")]
+    NotFound(String),
+    #[error("there is already one named \"{0}\"")]
+    Exists(String),
+    #[error("cannot import: {0}")]
+    InvalidFile(String),
+    #[error("could not save: {0}")]
+    Storage(String),
     #[error("no sound card \"{0}\"")]
     NoSuchCard(String),
 }

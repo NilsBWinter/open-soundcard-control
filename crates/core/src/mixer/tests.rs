@@ -47,6 +47,7 @@ impl FakeCard {
                 &[0],
             ),
             control(PRESET, choice(&["Flat", "Rock"]), &[0]),
+            control("Output Select", choice(&["Speakers", "Headphones"]), &[0]),
             control("Something: new", Kind::Toggle, &[0]),
         ];
         controls.extend(
@@ -117,8 +118,12 @@ fn known_card_gets_its_name_and_sections() {
     let snapshot = FakeCard::ae5().mixer().snapshot().unwrap();
     assert!(snapshot.known);
     assert_eq!(snapshot.card.name, "Sound BlasterX AE-5 Plus");
-    let gain = &section(&snapshot, "playback").groups[0].features[0];
-    assert_eq!(gain.id, "headphone.gain");
+    let gain = section(&snapshot, "playback")
+        .groups
+        .iter()
+        .flat_map(|group| &group.features)
+        .find(|feature| feature.id == "headphone.gain")
+        .unwrap();
     assert!(gain.confirm_increase);
 }
 
@@ -148,7 +153,7 @@ fn unknown_card_still_shows_every_control() {
         .iter()
         .map(|g| g.features.len())
         .sum();
-    assert_eq!((snapshot.sections.len(), count), (1, 16));
+    assert_eq!((snapshot.sections.len(), count), (1, 17));
 }
 
 #[test]
@@ -212,6 +217,121 @@ fn every_preset_is_played_and_recognized() {
 }
 
 #[test]
+fn own_presets_come_first_and_play_what_was_saved() {
+    let card = FakeCard::ae5();
+    let mut mixer = card.mixer();
+    mixer.set("eq.band0", &[30]).unwrap();
+    mixer.set("eq.band9", &[20]).unwrap();
+    mixer.save_equalizer_preset("  Mine ").unwrap();
+
+    let view = mixer.snapshot().unwrap().equalizer.unwrap();
+    assert_eq!(view.presets[0], "Mine");
+    assert_eq!(view.own, ["Mine"]);
+    assert_eq!(view.active.as_deref(), Some("Mine"));
+
+    mixer.apply_equalizer_preset("Flat").unwrap();
+    mixer.apply_equalizer_preset("Mine").unwrap();
+    let mut expected = [24; 10];
+    (expected[0], expected[9]) = (30, 20);
+    assert_eq!(*card.playing.lock().unwrap(), expected);
+
+    // Built-in names stay unambiguous.
+    assert!(matches!(
+        mixer.save_equalizer_preset("Flat"),
+        Err(Error::NameTaken(_))
+    ));
+    mixer.delete_equalizer_preset("Mine").unwrap();
+    let view = mixer.snapshot().unwrap().equalizer.unwrap();
+    assert!(view.own.is_empty() && view.presets[0] != "Mine");
+}
+
+#[test]
+fn profiles_restore_settings_but_ask_before_raising() {
+    let card = FakeCard::ae5();
+    let mut mixer = card.mixer();
+    mixer.save_profile("Games").unwrap();
+    let profiles = mixer.snapshot().unwrap().profiles.unwrap();
+    assert_eq!(profiles.names, ["Games"]);
+    assert_eq!(profiles.active.as_deref(), Some("Games"));
+
+    mixer.set("front.volume", &[10]).unwrap();
+    mixer.set("eq.band0", &[30]).unwrap();
+    // Not part of a profile: it sets how loud the headphones are.
+    mixer.set("headphone.gain", &[2]).unwrap();
+    assert_eq!(mixer.snapshot().unwrap().profiles.unwrap().active, None);
+
+    let applied = mixer.apply_profile("Games", false).unwrap();
+    assert_eq!(applied.held_back.len(), 1);
+    assert!(applied.failed.is_empty());
+    assert_eq!(card.values("Front Playback Volume"), [10, 10]);
+    assert_eq!(card.values("EQ Band0 Playback Volume"), [24]);
+
+    mixer.apply_profile("Games", true).unwrap();
+    assert_eq!(card.values("Front Playback Volume"), [89, 89]);
+    assert_eq!(card.values("AE-5: Headphone Gain"), [2]);
+    assert_eq!(
+        mixer
+            .snapshot()
+            .unwrap()
+            .profiles
+            .unwrap()
+            .active
+            .as_deref(),
+        Some("Games")
+    );
+
+    let exported = mixer.export_profile("Games").unwrap();
+    assert_eq!(mixer.import_profile(&exported).unwrap(), "Games (2)");
+
+    mixer.rename_profile("Games", "Music").unwrap();
+    mixer.delete_profile("Music").unwrap();
+    assert!(mixer.apply_profile("Music", true).is_err());
+}
+
+#[test]
+fn profiles_follow_the_output() {
+    let card = FakeCard::ae5();
+    let mut mixer = card.mixer();
+    mixer.set("eq.band0", &[30]).unwrap();
+    mixer.save_profile("Phones").unwrap();
+    mixer.set("eq.band0", &[24]).unwrap();
+    mixer
+        .set_output_profile("Headphones", Some("Phones"))
+        .unwrap();
+    assert!(mixer.set_output_profile("Nowhere", None).is_err());
+    assert!(mixer.set_output_profile("Speakers", Some("Nope")).is_err());
+
+    // Opening the card applies nothing.
+    assert!(mixer.follow_output().is_none());
+    assert!(mixer.follow_output().is_none());
+    mixer.set("output.select", &[1]).unwrap();
+    let (name, applied) = mixer.follow_output().unwrap();
+    assert_eq!(
+        (name.as_str(), applied.unwrap()),
+        ("Phones", Applied::default())
+    );
+    assert_eq!(card.values("EQ Band0 Playback Volume"), [30]);
+    // A profile switches settings, never the output.
+    assert_eq!(card.values("Output Select"), [1]);
+    // Without a profile for the speakers nothing changes.
+    mixer.set("output.select", &[0]).unwrap();
+    assert!(mixer.follow_output().is_none());
+
+    mixer.rename_profile("Phones", "Cans").unwrap();
+    let outputs = mixer.snapshot().unwrap().profiles.unwrap().outputs;
+    assert_eq!(outputs[1].profile.as_deref(), Some("Cans"));
+    mixer.delete_profile("Cans").unwrap();
+    let outputs = mixer.snapshot().unwrap().profiles.unwrap().outputs;
+    assert_eq!(
+        outputs
+            .iter()
+            .map(|o| o.profile.clone())
+            .collect::<Vec<_>>(),
+        [None, None]
+    );
+}
+
+#[test]
 fn flat_really_is_flat_after_a_driver_preset() {
     let card = FakeCard::ae5();
     // Another program picks "Rock": the bands still claim 0 dB.
@@ -242,6 +362,9 @@ fn catalog_ids_and_controls_are_unique() {
         assert!(catalog.feature(feature).is_some(), "{feature}");
         let mut groups = catalog.sections.iter().flat_map(|s| s.groups);
         assert!(groups.any(|g| g.id == *group), "{group}");
+    }
+    for id in catalog.outside_profiles {
+        assert!(catalog.feature(id).is_some(), "{id}");
     }
     let mut ids: Vec<_> = catalog.features().map(|f| f.id).collect();
     let mut controls: Vec<_> = catalog.features().map(|f| f.control).collect();

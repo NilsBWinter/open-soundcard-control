@@ -92,7 +92,8 @@ async function flush() {
 
 /** The page's structure; when it changes, updating in place is not enough. */
 const shape = (s) =>
-  JSON.stringify([s.card.id, s.sections.map((x) => x.groups.map((g) => g.features.map((f) => f.id)))]);
+  JSON.stringify([s.card.id, s.sections.map((x) => x.groups.map((g) => g.features.map((f) => f.id))),
+    s.equalizer?.presets, s.equalizer?.own, s.profiles?.names]);
 
 function accept(next) {
   const rebuild = !snapshot || shape(snapshot) !== shape(next);
@@ -265,17 +266,23 @@ const groupOf = (id) =>
   snapshot.sections.flatMap((s) => s.groups).find((g) => g.features.some((f) => f.id === id));
 
 function equalizer(g) {
-  const { bands, presets } = snapshot.equalizer;
-  const apply = (name) => {
-    pending.set("equalizer-preset", () => invoke("apply_equalizer_preset", { name }));
+  const { bands, presets, own } = snapshot.equalizer;
+  const call = (command, name) => {
+    pending.set("equalizer-preset", () => invoke(command, { name }));
     flush();
   };
+  const apply = (name) => call("apply_equalizer_preset", name);
   let chooser;
   if (presets.length > 12) {
     // Long lists (such as Sound Blaster Command's) fit better in a menu.
-    const custom = el("option", { value: "", disabled: true }, "Custom");
+    const option = (name) => el("option", { value: name }, name);
+    const builtIn = presets.filter((name) => !own.includes(name));
     const select = el("select", { "aria-label": "Presets", onchange: () => apply(select.value) },
-      custom, ...presets.map((name) => el("option", { value: name }, name)));
+      el("option", { value: "", disabled: true }, "Custom"),
+      ...(own.length
+        ? [el("optgroup", { label: "Your presets" }, ...own.map(option)),
+           el("optgroup", { label: "Built-in" }, ...builtIn.map(option))]
+        : presets.map(option)));
     updaters.set("equalizer-presets", () => {
       select.value = snapshot.equalizer.active ?? "";
     });
@@ -287,6 +294,30 @@ function equalizer(g) {
         button.setAttribute("aria-pressed", String(presets[index] === snapshot.equalizer.active))));
     chooser = el("div", { class: "choices presets", role: "group", "aria-label": "Presets" }, ...buttons);
   }
+
+  const save = async () => {
+    const active = snapshot.equalizer.active;
+    const name = await askName("Save as a preset", "Saves the bands as they are now.",
+      own.includes(active) ? active : "");
+    if (!name) return;
+    if (own.includes(name) && name !== active && !await confirm(
+      `Replace “${name}”?`, "Your preset of that name gets the bands as they are now.", "Replace")) return;
+    call("save_equalizer_preset", name);
+  };
+  const remove = el("button", {
+    class: "link",
+    onclick: async () => {
+      const name = snapshot.equalizer.active;
+      if (await confirm(`Delete “${name}”?`, "The bands stay as they are.", "Delete")) {
+        call("delete_equalizer_preset", name);
+      }
+    },
+  }, "Delete preset");
+  updaters.set("equalizer-delete", () => {
+    remove.hidden = !own.includes(snapshot.equalizer.active);
+  });
+  const actions = el("div", { class: "preset-actions" },
+    el("button", { class: "link", onclick: save }, "Save as preset…"), remove);
 
   const columns = bands.map((id) => {
     const f = feature(id);
@@ -303,22 +334,162 @@ function equalizer(g) {
   return el("section", { class: "group wide" },
     el("header", {}, el("h2", {}, "Presets")),
     chooser,
+    actions,
     el("div", { class: "bands" }, ...columns),
     el("p", { class: "help" }, "Gain in dB per frequency in Hz."));
 }
 
+// ---------------------------------------------------------------- profiles
+
+/** Runs a change after the ones still on their way; it returns the new state. */
+function queue(key, call) {
+  pending.set(key, call);
+  flush();
+}
+
+function notice(text) {
+  $("notice").textContent = text;
+  $("notice").hidden = !text;
+}
+
+function useProfile(name) {
+  queue("profile", async () => {
+    notice("");
+    let { snapshot: next, applied } = await invoke("apply_profile", { name, raise: false });
+    if (applied.held_back.length) {
+      accept(next);
+      const ok = await confirm(
+        `Also raise ${applied.held_back.join(", ")}?`,
+        `“${name}” has these louder than they are now. Take your headphones off or turn the volume down first.`,
+        "Raise",
+      );
+      if (ok) ({ snapshot: next, applied } = await invoke("apply_profile", { name, raise: true }));
+    }
+    if (applied.failed.length) notice(`The card did not take: ${applied.failed.join(", ")}.`);
+    return next;
+  });
+}
+
+async function saveProfile(suggested) {
+  const name = await askName("Save as a profile",
+    "Saves every setting except the output, the volume and the headphone gain.", suggested ?? "");
+  if (!name) return;
+  if (snapshot.profiles.names.includes(name) && name !== suggested && !await confirm(
+    `Replace “${name}”?`, "The profile of that name gets the settings as they are now.", "Replace")) return;
+  queue("profile", () => invoke("save_profile", { name }));
+}
+
+async function renameProfile(name) {
+  const newName = await askName(`Rename “${name}”`, "", name, "Rename");
+  if (newName && newName !== name) queue("profile", () => invoke("rename_profile", { name, newName }));
+}
+
+async function exportProfile(name) {
+  try {
+    notice(`Profile exported: ${await invoke("export_profile", { name })}`);
+  } catch (error) {
+    showError(`Could not export the profile: ${error}`);
+  }
+}
+
+async function importProfile(file) {
+  // Profiles are a few kB; anything big is not one.
+  if (file.size > 1_000_000) return showError(`Cannot import: “${file.name}” is not a profile.`);
+  const text = await file.text();
+  queue("profile", async () => {
+    const { snapshot: next, name } = await invoke("import_profile", { text });
+    notice(`Profile imported: ${name}`);
+    return next;
+  });
+}
+
+async function deleteProfile(name) {
+  if (await confirm(`Delete “${name}”?`, "The card keeps its settings as they are.", "Delete")) {
+    queue("profile", () => invoke("delete_profile", { name }));
+  }
+}
+
+function outputsGroup() {
+  const { names, outputs } = snapshot.profiles;
+  if (!outputs.length) return null;
+  const rows = outputs.map(({ output }) => {
+    const select = el("select", {
+      "aria-label": output,
+      onchange: () => queue("profile", () =>
+        invoke("set_output_profile", { output, profile: select.value || null })),
+    }, el("option", { value: "" }, "None"), ...names.map((name) => el("option", { value: name }, name)));
+    updaters.set(`output:${output}`, () => {
+      select.value = snapshot.profiles.outputs.find((o) => o.output === output)?.profile ?? "";
+    });
+    return el("div", { class: "row" }, el("div", { class: "head" }, el("span", {}, output)), select);
+  });
+  return el("section", { class: "group wide" },
+    el("header", {}, el("h2", {}, "Per output")),
+    el("p", { class: "help" },
+      "When the card switches to an output, it uses this profile. " +
+      "Sound Blaster Command, while it runs, also loads its own settings on a switch."),
+    ...rows);
+}
+
+function profilesPage() {
+  const { names } = snapshot.profiles;
+  const picker = el("input", {
+    type: "file", accept: ".json,application/json", hidden: true,
+    onchange: () => {
+      const [file] = picker.files;
+      picker.value = "";
+      if (file) importProfile(file);
+    },
+  });
+  const rows = names.map((name) => {
+    const state = el("span", { class: "state" });
+    const use = el("button", { onclick: () => useProfile(name) }, "Use");
+    updaters.set(`profile:${name}`, () => {
+      const active = snapshot.profiles.active === name;
+      state.textContent = active ? "In use" : "";
+      use.setAttribute("aria-pressed", String(active));
+    });
+    return el("li", { class: "profile" },
+      el("span", { class: "name" }, name), state,
+      el("div", { class: "choices" }, use,
+        el("button", { onclick: () => renameProfile(name) }, "Rename"),
+        el("button", { onclick: () => exportProfile(name) }, "Export"),
+        el("button", { onclick: () => deleteProfile(name) }, "Delete")));
+  });
+  return el("div", { class: "groups" }, el("section", { class: "group wide" },
+    el("header", {}, el("h2", {}, "Your profiles")),
+    el("p", { class: "help" },
+      "A profile keeps every setting except the output, the volume and the headphone gain. " +
+      "Where raising a setting asks first, using a profile asks too."),
+    names.length
+      ? el("ul", { class: "profiles" }, ...rows)
+      : el("p", { class: "empty" }, "No profiles yet."),
+    el("div", { class: "preset-actions" },
+      el("button", {
+        class: "link",
+        onclick: () => saveProfile(names.includes(snapshot.profiles.active) ? snapshot.profiles.active : null),
+      }, "Save current settings as a profile…"),
+      el("button", { class: "link", onclick: () => picker.click() }, "Import a profile…"),
+      picker)),
+    outputsGroup());
+}
+
 function render() {
   updaters = new Map();
-  const section = snapshot.sections.find((s) => s.id === sectionId) ?? snapshot.sections[0];
+  // Profiles are a page of their own, after the card's sections.
+  const pages = snapshot.profiles
+    ? [...snapshot.sections, { id: "profiles", label: "Profiles", groups: [] }]
+    : snapshot.sections;
+  const section = pages.find((s) => s.id === sectionId) ?? pages[0];
   sectionId = section?.id;
-  $("sections").replaceChildren(...snapshot.sections.map((s) =>
+  $("sections").replaceChildren(...pages.map((s) =>
     el("button", {
       "aria-current": s === section ? "page" : null,
       onclick: () => { sectionId = s.id; render(); $("sections").querySelector("[aria-current]").focus(); },
     }, s.label)));
   $("title").textContent = section?.label ?? "";
   const isBands = (g) => snapshot.equalizer && g.features.some((f) => f.id === snapshot.equalizer.bands[0]);
-  $("content").replaceChildren(el("div", { class: "groups" },
+  $("content").replaceChildren(section?.id === "profiles" ? profilesPage() : el("div", { class: "groups" },
     ...(section?.groups ?? []).map((g) => (isBands(g) ? equalizer(g) : group(g)))));
   for (const update of [...updaters.values()]) update();
 }
@@ -332,6 +503,22 @@ function confirm(title, text, ok) {
   dialog.showModal();
   return new Promise((resolve) =>
     dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true }));
+}
+
+/** Asks for a name; resolves to the trimmed name, or null when cancelled. */
+function askName(title, text, value, ok = "Save") {
+  const dialog = $("name");
+  const input = $("name-input");
+  $("name-title").textContent = title;
+  $("name-text").textContent = text;
+  $("name-ok").textContent = ok;
+  input.value = value;
+  dialog.returnValue = "cancel";
+  dialog.showModal();
+  input.select();
+  return new Promise((resolve) =>
+    dialog.addEventListener("close", () =>
+      resolve(dialog.returnValue === "ok" && input.value.trim() ? input.value.trim() : null), { once: true }));
 }
 
 function showEmpty(title, text) {
@@ -385,5 +572,18 @@ listen("changed", ({ payload }) => {
   // Ignore news while the user's own changes are still on their way.
   if (snapshot && !sending && payload.card.id === snapshot.card.id) accept(payload);
 });
+listen("profile-applied", async ({ payload: { name, applied } }) => {
+  notice(`Output switched: now using “${name}”.` +
+    (applied.failed.length ? ` The card did not take: ${applied.failed.join(", ")}.` : ""));
+  if (applied.held_back.length) {
+    const ok = await confirm(
+      `Also raise ${applied.held_back.join(", ")}?`,
+      `“${name}” has these louder than they are now. Take your headphones off or turn the volume down first.`,
+      "Raise",
+    );
+    if (ok) queue("profile", async () => (await invoke("apply_profile", { name, raise: true })).snapshot);
+  }
+});
+listen("profile-failed", ({ payload }) => showError(`Could not switch the profile: ${payload}`));
 listen("card-lost", ({ payload }) => showEmpty("The sound card is gone", payload));
 start();

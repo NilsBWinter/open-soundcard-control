@@ -8,6 +8,9 @@ pub mod catalog;
 pub mod mixer;
 pub mod model;
 pub mod platform;
+pub mod profiles;
 pub mod sbcommand;
+pub mod store;
+pub mod user_presets;
 
 pub use model::{Error, Result};

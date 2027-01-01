@@ -83,7 +83,10 @@ with `amixer -c N contents`, add a table in `catalog/`, extend `catalog::find`, 
 | SBX effects, 10-band equalizer, factory presets | done | done | Windows: SB Command's presets if installed |
 | Speaker setup, bass redirection, levels | done | bass redirection, levels | Windows speaker setup (bitmask) open |
 | Recording, CrystalVoice effects, voice changer, What U Hear | done | done | Windows voice changer: parameters, no presets yet |
-| Profiles (save, switch, import, export) | open | open | step 3; SB Command keeps settings per output |
+| Own equalizer presets | done | done | step 3a; beyond SB Command: one list for both outputs |
+| Profiles: save, switch, rename, delete | done (untested) | done | step 3b; Linux not tried on the card yet |
+| Profiles: import, export | done (untested) | done | step 3b2 |
+| Profiles per output | done (untested) | done | step 3c; Windows: loses to SB Command while it runs |
 | Scout Mode, hotkeys | open | Scout Mode done | Linux: nothing in the driver for Scout Mode |
 | Dolby Digital Live / DTS encoding | open | done | Linux: not in the driver; possibly the ALSA a52 plugin |
 | Speaker calibration (distance) | open | done (level, delay, polarity) | Linux: not exposed by the driver |
@@ -180,8 +183,12 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 | 1 | Linux: all AE-5 Plus driver controls in a Tauri app | v0.1.0, user test pending |
 | 2 | Windows backend through ISoundCore | done for the AE-5 Plus (2a, 2b) |
 | 2a | Raw SoundCore parameters on "Advanced" + "Save report" (both systems) | v0.2.1, tested on Windows |
-| 2b | Windows catalog: AE-5 Plus pages from the report | v0.3.0, tested on the card; PR pending |
-| 3 | Profiles and user-defined equalizer presets | open |
+| 2b | Windows catalog: AE-5 Plus pages from the report | v0.3.0 released, tested on the card |
+| 3 | Profiles and user-defined equalizer presets | v0.4.0 (3a, 3b, 3b2, 3c), tested on Windows; PR pending |
+| 3a | Own equalizer presets: save, replace, delete (`user_presets.rs`) | tested on Windows (`feature/user-presets`) |
+| 3b | Profiles: all settings at once; save, switch, rename, delete (`profiles.rs`, `mixer/profile.rs`) | tested on Windows (`feature/user-presets`) |
+| 3b2 | Profiles: import and export as files | tested on Windows (`feature/user-presets`) |
+| 3c | Switch profiles automatically with the output (`follow_output`, `examples/follow.rs`) | tested on Windows with SB Command closed (`feature/user-presets`) |
 | 4 | User-defined speaker and headphone parameters | open, scope to be discussed |
 | 5 | Remaining parity: tray and hotkeys, RGB, direct mode; Linux: Scout Mode, encoder, calibration | open (Windows has Scout Mode, encoders and speaker calibration since v0.3.0) |
 | 6 | More Creative cards, then other manufacturers | open |
@@ -202,3 +209,21 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
   (a click on the track); dragging does not ask. Before, only choices asked.
 - 2026-12-31: Sound Blaster Command's presets are read at runtime from its folders, not shipped (user). Applying
   a preset may lower the preamp but never raises it.
+- 2026-12-31: Step 3 split into 3a own EQ presets, 3b profiles, 3c per-output switching. Own presets are kept in
+  `<app config dir>/equalizer-presets.json` (`{version, equalizer: [{name, preamp, bands}]}`, dB, one list for
+  every output), listed before the built-in ones, matched to a card by band count. Built-in names are refused;
+  an unreadable file is set aside as `*.json.broken` instead of being overwritten. Tested 2026-12-31 (user).
+- 2026-12-31: A profile holds every catalog feature except `Catalog.outside_profiles` (output switch, master
+  volume and mute, headphone gain), in the shown unit where there is a scale. Applying one goes in catalog order,
+  only lowers `confirm_increase` features and asks before raising them, and goes on past features the driver
+  refuses. Matching clamps the current value (Wedge Angle reads below its range). Linux channel levels became
+  `careful`. Presets and profiles share `store.rs`. Tested on Windows 2026-12-31 (user).
+- 2027-01-01: Exported profiles are `<name>.profile.json` in Documents (never overwritten), wrapped as
+  `{kind: "open-soundcard-control profile", version: 1, card, profile}`. Import reads the file in the page
+  (`<input type=file>`, no dialog plugin), refuses other kinds and newer versions, keeps unknown feature ids
+  (applying skips them) and renames on a clash ("Name (2)"). It adds, it does not apply. Tested 2027-01-01 (user).
+- 2027-01-01: Profiles per output: `Catalog.output` names the switch, `output-profiles.json` maps output name to
+  profile. The watcher calls `Mixer::follow_output` every second, also while the window is hidden; the first
+  call only looks, so opening the app applies nothing. Held-back raises are asked for in the page. Tested
+  2027-01-01: works with Sound Blaster Command closed. While SB Command runs (also minimized to the tray:
+  process `Creative.SBCommand`), it loads its own per-output settings ~0.5 s after ours and wins.

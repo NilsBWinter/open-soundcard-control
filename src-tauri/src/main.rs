@@ -4,7 +4,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use soundcard_core::mixer::{self, Mixer, Snapshot};
+use soundcard_core::mixer::{self, Applied, Mixer, Snapshot};
 use soundcard_core::model::CardInfo;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -31,11 +31,11 @@ impl App {
     /// Runs a change on the open card and returns the resulting state.
     fn change(
         &self,
-        change: impl FnOnce(&Mixer) -> soundcard_core::Result<()>,
+        change: impl FnOnce(&mut Mixer) -> soundcard_core::Result<()>,
     ) -> Result<Snapshot, String> {
         let mut current = self.current();
         let open = current.as_mut().ok_or("no sound card is open")?;
-        change(&open.mixer).map_err(|error| error.to_string())?;
+        change(&mut open.mixer).map_err(|error| error.to_string())?;
         open.shown = open.mixer.snapshot().map_err(|error| error.to_string())?;
         Ok(open.shown.clone())
     }
@@ -49,8 +49,12 @@ fn list_cards() -> Result<Vec<CardInfo>, String> {
 }
 
 #[tauri::command(async)]
-fn open_card(app: State<App>, id: &str) -> Result<Snapshot, String> {
-    let mixer = Mixer::open(id).map_err(|error| error.to_string())?;
+fn open_card(handle: AppHandle, app: State<App>, id: &str) -> Result<Snapshot, String> {
+    let mut mixer = Mixer::open(id).map_err(|error| error.to_string())?;
+    // Without a config folder presets and profiles last until the app closes.
+    if let Ok(folder) = handle.path().app_config_dir() {
+        mixer = mixer.with_storage(&folder);
+    }
     let shown = mixer.snapshot().map_err(|error| error.to_string())?;
     *app.current() = Some(OpenCard {
         mixer,
@@ -69,17 +73,127 @@ fn apply_equalizer_preset(app: State<App>, name: &str) -> Result<Snapshot, Strin
     app.change(|mixer| mixer.apply_equalizer_preset(name))
 }
 
+#[tauri::command(async)]
+fn save_equalizer_preset(app: State<App>, name: &str) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.save_equalizer_preset(name))
+}
+
+#[derive(serde::Serialize)]
+struct ProfileApplied {
+    snapshot: Snapshot,
+    applied: Applied,
+}
+
+#[tauri::command(async)]
+fn save_profile(app: State<App>, name: &str) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.save_profile(name))
+}
+
+/// Applies a profile; with `raise` also the settings that ask before raising.
+#[tauri::command(async)]
+fn apply_profile(app: State<App>, name: &str, raise: bool) -> Result<ProfileApplied, String> {
+    let mut applied = Applied::default();
+    let snapshot = app.change(|mixer| {
+        applied = mixer.apply_profile(name, raise)?;
+        Ok(())
+    })?;
+    Ok(ProfileApplied { snapshot, applied })
+}
+
+#[tauri::command(async)]
+fn rename_profile(app: State<App>, name: &str, new_name: &str) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.rename_profile(name, new_name))
+}
+
+/// A profile applied because the output changed.
+#[derive(Clone, serde::Serialize)]
+struct ProfileFollowed {
+    name: String,
+    applied: Applied,
+}
+
+/// Chooses the profile an output switches to; no profile for none.
+#[tauri::command(async)]
+fn set_output_profile(
+    app: State<App>,
+    output: &str,
+    profile: Option<&str>,
+) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.set_output_profile(output, profile))
+}
+
+/// Writes the profile to the documents folder and returns the file's path.
+#[tauri::command(async)]
+fn export_profile(handle: AppHandle, app: State<App>, name: &str) -> Result<String, String> {
+    let text = {
+        let current = app.current();
+        let open = current.as_ref().ok_or("no sound card is open")?;
+        open.mixer
+            .export_profile(name)
+            .map_err(|error| error.to_string())?
+    };
+    let folder = documents(&handle)?;
+    // Characters Windows does not allow in file names.
+    let base: String = name
+        .chars()
+        .map(|c| {
+            if "<>:\"/\\|?*".contains(c) || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let file = soundcard_core::profiles::free_name(&base, |n| {
+        folder.join(format!("{n}.profile.json")).exists()
+    });
+    let path = folder.join(format!("{file}.profile.json"));
+    std::fs::write(&path, text).map_err(|error| error.to_string())?;
+    Ok(path.display().to_string())
+}
+
+#[derive(serde::Serialize)]
+struct ProfileImported {
+    snapshot: Snapshot,
+    name: String,
+}
+
+/// Adds a profile from the text of an exported file.
+#[tauri::command(async)]
+fn import_profile(app: State<App>, text: &str) -> Result<ProfileImported, String> {
+    let mut name = String::new();
+    let snapshot = app.change(|mixer| {
+        name = mixer.import_profile(text)?;
+        Ok(())
+    })?;
+    Ok(ProfileImported { snapshot, name })
+}
+
+#[tauri::command(async)]
+fn delete_profile(app: State<App>, name: &str) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.delete_profile(name))
+}
+
+#[tauri::command(async)]
+fn delete_equalizer_preset(app: State<App>, name: &str) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.delete_equalizer_preset(name))
+}
+
 /// Writes the diagnostic report to the documents folder and returns its path.
 #[tauri::command(async)]
 fn save_report(app: AppHandle) -> Result<String, String> {
-    let folder = app
-        .path()
-        .document_dir()
-        .or_else(|_| app.path().home_dir())
-        .map_err(|error| error.to_string())?;
+    let folder = documents(&app)?;
     let path = folder.join(format!("open-soundcard-control-report-{}.txt", timestamp()));
     std::fs::write(&path, soundcard_core::platform::report()).map_err(|error| error.to_string())?;
     Ok(path.display().to_string())
+}
+
+/// The documents folder, else the home folder.
+fn documents(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .document_dir()
+        .or_else(|_| app.path().home_dir())
+        .map_err(|error| error.to_string())
 }
 
 /// UTC time as `YYYYMMDD-HHMMSS`.
@@ -113,14 +227,21 @@ fn watch(app: &AppHandle) {
         let visible = app.get_webview_window("main").is_some_and(|window| {
             window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
         });
-        if !visible {
-            continue;
-        }
         let state = app.state::<App>();
         let mut current = state.current();
         let Some(open) = current.as_mut() else {
             continue;
         };
+        // Also while hidden: the output may be switched from elsewhere.
+        if let Some((name, result)) = open.mixer.follow_output() {
+            let _ = match result {
+                Ok(applied) => app.emit("profile-applied", ProfileFollowed { name, applied }),
+                Err(error) => app.emit("profile-failed", format!("{name}: {error}")),
+            };
+        }
+        if !visible {
+            continue;
+        }
         // Emitting only fails while the app is closing.
         match open.mixer.snapshot() {
             Ok(now) if now != open.shown => {
@@ -144,6 +265,15 @@ fn main() {
             open_card,
             set_feature,
             apply_equalizer_preset,
+            save_equalizer_preset,
+            delete_equalizer_preset,
+            save_profile,
+            apply_profile,
+            rename_profile,
+            delete_profile,
+            export_profile,
+            set_output_profile,
+            import_profile,
             save_report
         ])
         .setup(|app| {

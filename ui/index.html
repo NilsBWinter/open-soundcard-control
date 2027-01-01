@@ -32,5 +32,16 @@
         </div>
       </form>
     </dialog>
+    <dialog id="name">
+      <form method="dialog">
+        <h2 id="name-title"></h2>
+        <p id="name-text"></p>
+        <input id="name-input" type="text" maxlength="60" required aria-labelledby="name-title" />
+        <div class="actions">
+          <button value="cancel" formnovalidate>Cancel</button>
+          <button value="ok" class="primary" id="name-ok">Save</button>
+        </div>
+      </form>
+    </dialog>
   </body>
 </html>

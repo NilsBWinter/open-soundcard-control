@@ -363,6 +363,8 @@ static AE5_PLUS: Catalog = Catalog {
         ("voicefx", "voice.on"),
     ],
     hidden: &[],
+    outside_profiles: &["output.select", "output.auto", "master.on", "master.volume"],
+    output: Some("output.select"),
 };
 
 #[cfg(test)]

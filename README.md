@@ -22,6 +22,13 @@ with this app. The Windows installer is 32-bit (x86), because Creative's driver 
 by 32-bit programs. "Save report" writes every setting the driver offers to a text file, which
 helps to support more cards.
 
+On both systems you can save your own equalizer presets, and save all settings as profiles. You
+can rename, delete, export and import profiles, and choose one for each output, which the app then
+uses whenever the card switches to that output. A profile leaves the output, the volume and the
+headphone gain alone, and asks before it raises a level. While Sound Blaster Command runs, it
+loads its own settings after an output switch and overrides the profile. Tested on Windows; not yet
+on Linux.
+
 ## Build
 
 Needs [Rust](https://rustup.rs). There is no Node.js or other frontend tooling.
