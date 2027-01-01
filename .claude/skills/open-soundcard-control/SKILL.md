@@ -86,7 +86,7 @@ with `amixer -c N contents`, add a table in `catalog/`, extend `catalog::find`, 
 | Own equalizer presets | done | done | step 3a; beyond SB Command: one list for both outputs |
 | Profiles: save, switch, rename, delete | done (untested) | done | step 3b; Linux not tried on the card yet |
 | Profiles: import, export | done (untested) | done | step 3b2 |
-| Profiles per output | done (untested) | done | step 3c; Windows: loses to SB Command while it runs |
+| Profiles per output | done (untested) | done | step 3c; Windows: kept against SB Command since v0.4.1 |
 | Scout Mode, hotkeys | open | Scout Mode done | Linux: nothing in the driver for Scout Mode |
 | Dolby Digital Live / DTS encoding | open | done | Linux: not in the driver; possibly the ALSA a52 plugin |
 | Speaker calibration (distance) | open | done (level, delay, polarity) | Linux: not exposed by the driver |
@@ -184,11 +184,11 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 | 2 | Windows backend through ISoundCore | done for the AE-5 Plus (2a, 2b) |
 | 2a | Raw SoundCore parameters on "Advanced" + "Save report" (both systems) | v0.2.1, tested on Windows |
 | 2b | Windows catalog: AE-5 Plus pages from the report | v0.3.0 released, tested on the card |
-| 3 | Profiles and user-defined equalizer presets | v0.4.0 (3a, 3b, 3b2, 3c), tested on Windows; PR pending |
+| 3 | Profiles and user-defined equalizer presets | v0.4.0 released (3a, 3b, 3b2, 3c); v0.4.1 keeps profiles against SB Command |
 | 3a | Own equalizer presets: save, replace, delete (`user_presets.rs`) | tested on Windows (`feature/user-presets`) |
 | 3b | Profiles: all settings at once; save, switch, rename, delete (`profiles.rs`, `mixer/profile.rs`) | tested on Windows (`feature/user-presets`) |
 | 3b2 | Profiles: import and export as files | tested on Windows (`feature/user-presets`) |
-| 3c | Switch profiles automatically with the output (`follow_output`, `examples/follow.rs`) | tested on Windows with SB Command closed (`feature/user-presets`) |
+| 3c | Switch profiles automatically with the output (`follow_output`, `examples/follow.rs`) | v0.4.0; with SB Command running since v0.4.1, tested |
 | 4 | User-defined speaker and headphone parameters | open, scope to be discussed |
 | 5 | Remaining parity: tray and hotkeys, RGB, direct mode; Linux: Scout Mode, encoder, calibration | open (Windows has Scout Mode, encoders and speaker calibration since v0.3.0) |
 | 6 | More Creative cards, then other manufacturers | open |
@@ -227,3 +227,7 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
   call only looks, so opening the app applies nothing. Held-back raises are asked for in the page. Tested
   2027-01-01: works with Sound Blaster Command closed. While SB Command runs (also minimized to the tray:
   process `Creative.SBCommand`), it loads its own per-output settings ~0.5 s after ours and wins.
+- 2027-01-01: After an output switch the profile is kept for 5 s: `follow_output` applies it again when it
+  differs (only what differs is written), at most 3 times, so two programs cannot undo each other forever. Tested
+  with SB Command running: the profile stays, and SB Command adopts our equalizer. A change by the user within
+  those 5 s is reset too.

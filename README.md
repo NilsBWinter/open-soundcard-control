@@ -25,9 +25,9 @@ helps to support more cards.
 On both systems you can save your own equalizer presets, and save all settings as profiles. You
 can rename, delete, export and import profiles, and choose one for each output, which the app then
 uses whenever the card switches to that output. A profile leaves the output, the volume and the
-headphone gain alone, and asks before it raises a level. While Sound Blaster Command runs, it
-loads its own settings after an output switch and overrides the profile. Tested on Windows; not yet
-on Linux.
+headphone gain alone, and asks before it raises a level. After an output switch the app keeps the
+profile in place for a few seconds, also against Sound Blaster Command, which loads its own settings
+then. Tested on Windows; not yet on Linux.
 
 ## Build
 

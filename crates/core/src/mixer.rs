@@ -75,6 +75,8 @@ pub struct Mixer {
     outputs: Store<OutputProfile>,
     /// The output seen by the last `follow_output`.
     last_output: Option<String>,
+    /// The profile kept in place after an output switch.
+    keeping: Option<profile::Keeping>,
 }
 
 /// An equalizer preset for the current output, in dB.
@@ -142,6 +144,7 @@ impl Mixer {
             profiles: Store::default(),
             outputs: Store::default(),
             last_output: None,
+            keeping: None,
         }
     }
 

@@ -306,13 +306,24 @@ fn profiles_follow_the_output() {
     assert!(mixer.follow_output().is_none());
     mixer.set("output.select", &[1]).unwrap();
     let (name, applied) = mixer.follow_output().unwrap();
-    assert_eq!(
-        (name.as_str(), applied.unwrap()),
-        ("Phones", Applied::default())
-    );
+    let applied = applied.unwrap();
+    assert_eq!(name, "Phones");
+    assert!(applied.held_back.is_empty() && applied.failed.is_empty());
     assert_eq!(card.values("EQ Band0 Playback Volume"), [30]);
     // A profile switches settings, never the output.
     assert_eq!(card.values("Output Select"), [1]);
+
+    // Another program loads its own settings after the switch: the profile
+    // is applied again, but only a few times.
+    let band = ControlKey::mixer("EQ Band0 Playback Volume");
+    for _ in 0..3 {
+        card.write(&band, &[20]).unwrap();
+        assert!(mixer.follow_output().is_none());
+        assert_eq!(card.values("EQ Band0 Playback Volume"), [30]);
+    }
+    card.write(&band, &[20]).unwrap();
+    mixer.follow_output();
+    assert_eq!(card.values("EQ Band0 Playback Volume"), [20]);
     // Without a profile for the speakers nothing changes.
     mixer.set("output.select", &[0]).unwrap();
     assert!(mixer.follow_output().is_none());
