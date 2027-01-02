@@ -4,7 +4,9 @@
 //! - [`catalog`] knows which raw control means what on which card.
 //! - [`mixer`] joins the two into what a UI shows and changes.
 
+pub mod autoeq;
 pub mod catalog;
+pub mod headphones;
 pub mod mixer;
 pub mod model;
 pub mod platform;

@@ -64,19 +64,49 @@ pub struct Feature {
     /// Names for the values 0, 1, … of an integer control whose driver gives
     /// none. Empty: use the driver's kind.
     pub choices: &'static [&'static str],
+    /// The driver's values of `choices`, where they are not 0, 1, … (such as
+    /// bit masks). Empty: the position is the value.
+    pub values: &'static [i64],
 }
 
 impl Feature {
-    /// The control as this feature presents it.
+    /// The control as this feature presents it. A driver value that none of
+    /// the choices has is shown as -1.
     pub fn present(&self, mut control: crate::model::RawControl) -> crate::model::RawControl {
         if !self.choices.is_empty() {
             control.kind = crate::model::Kind::Choice {
                 items: self.choices.iter().map(|c| c.to_string()).collect(),
             };
             control.scale = None;
+            if !self.values.is_empty() {
+                for value in &mut control.values {
+                    *value = self
+                        .values
+                        .iter()
+                        .position(|v| v == value)
+                        .map_or(-1, |position| position as i64);
+                }
+            }
         }
         control.scale = self.unit.scale(control.scale);
         control
+    }
+
+    /// The driver's values for presented (already sanitized) values.
+    pub fn driver_values(&self, values: Vec<i64>) -> Vec<i64> {
+        if self.values.is_empty() {
+            return values;
+        }
+        values
+            .into_iter()
+            .map(|value| {
+                usize::try_from(value)
+                    .ok()
+                    .and_then(|position| self.values.get(position))
+                    .copied()
+                    .unwrap_or(value)
+            })
+            .collect()
     }
 }
 
@@ -88,6 +118,7 @@ const fn feature(id: &'static str, label: &'static str, control: &'static str) -
         unit: Unit::Auto,
         confirm_increase: false,
         choices: &[],
+        values: &[],
     }
 }
 
@@ -99,6 +130,12 @@ const fn choice(
 ) -> Feature {
     let mut feature = feature(id, label, control);
     feature.choices = choices;
+    feature
+}
+
+/// A choice whose items the driver counts with its own values.
+const fn mapped(mut feature: Feature, values: &'static [i64]) -> Feature {
+    feature.values = values;
     feature
 }
 
@@ -167,6 +204,9 @@ pub struct Catalog {
     pub equalizer: Option<Equalizer>,
     /// Group id and the toggle feature it depends on.
     pub requires: &'static [(&'static str, &'static str)],
+    /// Group id, and the choice feature and item it only applies with (such
+    /// as the speaker setup with the speakers output).
+    pub applies_with: &'static [(&'static str, &'static str, i64)],
     /// Controls that are neither shown nor listed under "Advanced".
     pub hidden: &'static [&'static str],
     /// Feature ids a profile leaves alone: the output it is meant for, and
@@ -174,6 +214,49 @@ pub struct Catalog {
     pub outside_profiles: &'static [&'static str],
     /// Feature id of the output switch; profiles can follow it.
     pub output: Option<&'static str>,
+    /// Ready-made settings for some groups.
+    pub presets: &'static [GroupPresets],
+    /// Controls to write along with a choice, as the manufacturer's app does.
+    pub linked: &'static [Linked],
+    /// The user's own headphones, if the card has an output for them.
+    pub headphones: Option<Headphones>,
+}
+
+/// What the card offers for the user's own headphones.
+#[derive(Debug, Clone, Copy)]
+pub struct Headphones {
+    /// Item of the output switch ([`Catalog::output`]) that plays on them.
+    pub output: i64,
+    /// Feature id of the headphone gain, and the impedance in ohms from
+    /// which each next item applies (e.g. `[32.0, 150.0]`).
+    pub gain: Option<(&'static str, &'static [f64])>,
+}
+
+/// A control written after a choice feature, with a value per choice.
+#[derive(Debug, Clone, Copy)]
+pub struct Linked {
+    pub feature: &'static str,
+    /// The driver's control to write as well.
+    pub control: &'static str,
+    /// Value per choice; [`Linked::KEEP`] leaves the control alone.
+    pub values: &'static [i64],
+    /// Skip while the control has this value (it means something else then).
+    pub unless: Option<i64>,
+}
+
+impl Linked {
+    pub const KEEP: i64 = i64::MIN;
+}
+
+/// Ready-made settings for the features of one group, such as the crossover
+/// that suits a kind of speaker.
+#[derive(Debug, Clone, Copy)]
+pub struct GroupPresets {
+    pub group: &'static str,
+    /// What the presets choose, e.g. "Speaker type".
+    pub label: &'static str,
+    /// Name, and value per feature id in the shown unit.
+    pub presets: &'static [(&'static str, &'static [(&'static str, f64)])],
 }
 
 impl Catalog {
@@ -246,4 +329,13 @@ pub(crate) fn requirement(catalog: Option<&Catalog>, group: &str) -> Option<Stri
         .iter()
         .find(|(id, _)| *id == group)
         .map(|(_, feature)| feature.to_string())
+}
+
+/// The choice feature and item a group only applies with.
+pub(crate) fn applies_with(catalog: Option<&Catalog>, group: &str) -> Option<(String, i64)> {
+    catalog?
+        .applies_with
+        .iter()
+        .find(|(id, _, _)| *id == group)
+        .map(|(_, feature, item)| (feature.to_string(), *item))
 }

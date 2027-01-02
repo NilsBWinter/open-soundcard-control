@@ -15,8 +15,10 @@ redirection and levels, and recording with microphone effects.
 
 On Windows, with Creative's driver installed: output switch, volume, DAC filter, Surround,
 Crystalizer, Bass, Smart Volume with its modes, Dialog+, Scout Mode, DTS and Dolby Digital Live
-encoding, 10-band equalizer with preamp, bass redirection, per-speaker level, delay and polarity,
-and recording (What U Hear, microphone level and CrystalVoice effects). If Sound Blaster Command is
+encoding, 10-band equalizer with preamp, speaker setup (Stereo to 5.1, full-range speakers, speaker
+type), bass redirection, per-speaker level, delay and polarity, headphone gain by impedance,
+headphones on the line out, and recording (What U Hear, microphone level and CrystalVoice effects).
+The speaker setup is tested against the driver only, not yet with speakers. If Sound Blaster Command is
 installed, its equalizer presets are offered too; they are read from its folders, not shipped
 with this app. The Windows installer is 32-bit (x86), because Creative's driver can only be used
 by 32-bit programs. "Save report" writes every setting the driver offers to a text file, which
@@ -28,6 +30,13 @@ uses whenever the card switches to that output. A profile leaves the output, the
 headphone gain alone, and asks before it raises a level. After an output switch the app keeps the
 profile in place for a few seconds, also against Sound Blaster Command, which loads its own settings
 then. Tested on Windows; not yet on Linux.
+
+On Windows you can also keep your own headphones, each with a correction curve and its impedance.
+While one is in use on the headphones output, its correction plays on top of your equalizer
+settings, which the equalizer page keeps showing as they are, and the headphone gain follows its
+impedance (raising it asks first). Curves can be entered by hand or found among the measurements of
+[AutoEQ](https://github.com/jaakkopasanen/AutoEq): the app fetches AutoEQ's list when you search and
+keeps it for a week.
 
 ## Build
 

@@ -43,5 +43,21 @@
         </div>
       </form>
     </dialog>
+    <dialog id="headphone">
+      <form method="dialog">
+        <h2 id="headphone-title"></h2>
+        <label class="field"><span>Name</span><input id="headphone-name" type="text" maxlength="60" required /></label>
+        <label class="field"><span>Impedance in Ω</span><input id="headphone-impedance" type="number" min="1" max="2000" step="1" /></label>
+        <p id="headphone-gain" class="help"></p>
+        <fieldset class="bands">
+          <legend>Correction in dB</legend>
+          <div id="headphone-bands"></div>
+        </fieldset>
+        <div class="actions">
+          <button value="cancel" formnovalidate>Cancel</button>
+          <button value="ok" class="primary">Save</button>
+        </div>
+      </form>
+    </dialog>
   </body>
 </html>

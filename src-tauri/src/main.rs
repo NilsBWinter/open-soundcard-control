@@ -4,6 +4,8 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use soundcard_core::autoeq;
+use soundcard_core::headphones::Headphone;
 use soundcard_core::mixer::{self, Applied, Mixer, Snapshot};
 use soundcard_core::model::CardInfo;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -15,6 +17,8 @@ const REFRESH: Duration = Duration::from_secs(1);
 #[derive(Default)]
 struct App {
     current: Mutex<Option<OpenCard>>,
+    /// AutoEQ's list of measurements, once it is loaded.
+    autoeq: Mutex<Option<Vec<autoeq::Entry>>>,
 }
 
 struct OpenCard {
@@ -74,6 +78,11 @@ fn apply_equalizer_preset(app: State<App>, name: &str) -> Result<Snapshot, Strin
 }
 
 #[tauri::command(async)]
+fn apply_group_preset(app: State<App>, group: &str, name: &str) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.apply_group_preset(group, name))
+}
+
+#[tauri::command(async)]
 fn save_equalizer_preset(app: State<App>, name: &str) -> Result<Snapshot, String> {
     app.change(|mixer| mixer.save_equalizer_preset(name))
 }
@@ -120,6 +129,154 @@ fn set_output_profile(
     profile: Option<&str>,
 ) -> Result<Snapshot, String> {
     app.change(|mixer| mixer.set_output_profile(output, profile))
+}
+
+/// Adds a headphone, or replaces the one named `original`.
+#[tauri::command(async)]
+fn save_headphone(
+    app: State<App>,
+    original: Option<&str>,
+    headphone: soundcard_core::headphones::Headphone,
+) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.save_headphone(original, headphone))
+}
+
+#[tauri::command(async)]
+fn delete_headphone(app: State<App>, name: &str) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.delete_headphone(name))
+}
+
+/// How long a fetched AutoEQ list is used before it is fetched again.
+const AUTOEQ_FRESH: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Reads a text file from the web. No user data goes out: only the address.
+fn fetch(url: &str) -> Result<String, String> {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(20)))
+        .user_agent("open-soundcard-control")
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .build(),
+        )
+        .build();
+    ureq::Agent::new_with_config(config)
+        .get(url)
+        .call()
+        .map_err(|error| error.to_string())?
+        .body_mut()
+        .read_to_string()
+        .map_err(|error| error.to_string())
+}
+
+/// AutoEQ's list: the cached copy while it is fresh, else fetched (and
+/// cached); without a connection an older copy, if there is one.
+fn load_autoeq(handle: &AppHandle) -> Result<Vec<autoeq::Entry>, String> {
+    let cache = handle
+        .path()
+        .app_cache_dir()
+        .ok()
+        .map(|folder| folder.join("autoeq-index.md"));
+    let cached = || {
+        cache
+            .as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+    };
+    let fresh = cache
+        .as_ref()
+        .and_then(|path| std::fs::metadata(path).ok()?.modified().ok())
+        .is_some_and(|time| time.elapsed().is_ok_and(|age| age < AUTOEQ_FRESH));
+    let text = match (fresh, cached()) {
+        (true, Some(text)) => text,
+        _ => match fetch(&format!("{}{}", autoeq::RESULTS, autoeq::INDEX)) {
+            Ok(text) => {
+                if let Some(path) = &cache {
+                    let _ = std::fs::create_dir_all(path.parent().unwrap_or(path));
+                    let _ = std::fs::write(path, &text);
+                }
+                text
+            }
+            Err(error) => cached().ok_or_else(|| {
+                format!("AutoEQ's list needs an internet connection the first time ({error})")
+            })?,
+        },
+    };
+    let entries = autoeq::parse_index(&text);
+    if entries.is_empty() {
+        return Err("AutoEQ's list could not be read".into());
+    }
+    Ok(entries)
+}
+
+/// Headphones in AutoEQ's list whose names have every word of `query`.
+#[tauri::command(async)]
+fn search_autoeq(
+    handle: AppHandle,
+    app: State<App>,
+    query: &str,
+) -> Result<Vec<autoeq::Entry>, String> {
+    let mut index = app.autoeq.lock().unwrap_or_else(PoisonError::into_inner);
+    if index.is_none() {
+        *index = Some(load_autoeq(&handle)?);
+    }
+    let entries = index.as_deref().unwrap_or_default();
+    Ok(autoeq::search(entries, query, 15)
+        .into_iter()
+        .cloned()
+        .collect())
+}
+
+/// The curve of one of AutoEQ's measurements, as a headphone to review.
+#[tauri::command(async)]
+fn fetch_autoeq(app: State<App>, path: &str) -> Result<Headphone, String> {
+    // Only addresses from the list: the page cannot make the app fetch others.
+    let entry = app
+        .autoeq
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_deref()
+        .and_then(|entries| entries.iter().find(|entry| entry.path == path).cloned())
+        .ok_or("not in AutoEQ's list")?;
+    let text = fetch(&entry.file_url())?;
+    autoeq::headphone(&entry.name, &text).map_err(|error| error.to_string())
+}
+
+/// A headphone from a downloaded AutoEQ 10-band file.
+#[tauri::command(async)]
+fn read_autoeq_file(name: &str, text: &str) -> Result<Headphone, String> {
+    autoeq::headphone(name, text).map_err(|error| error.to_string())
+}
+
+/// A higher gain the headphone in use needs, after a switch to it.
+#[derive(Clone, serde::Serialize)]
+struct HeadphoneGain {
+    name: String,
+    gain: String,
+}
+
+#[derive(serde::Serialize)]
+struct HeadphoneUsed {
+    snapshot: Snapshot,
+    /// The higher gain it needs, when that was not set without `raise`.
+    raise: Option<String>,
+}
+
+/// Puts a headphone in use (none for `None`); with `raise` also a higher gain.
+#[tauri::command(async)]
+fn use_headphone(
+    app: State<App>,
+    name: Option<&str>,
+    raise: bool,
+) -> Result<HeadphoneUsed, String> {
+    let mut held = None;
+    let snapshot = app.change(|mixer| {
+        held = mixer.use_headphone(name, raise)?;
+        Ok(())
+    })?;
+    Ok(HeadphoneUsed {
+        snapshot,
+        raise: held,
+    })
 }
 
 /// Writes the profile to the documents folder and returns the file's path.
@@ -239,6 +396,10 @@ fn watch(app: &AppHandle) {
                 Err(error) => app.emit("profile-failed", format!("{name}: {error}")),
             };
         }
+        // The headphone in use may need a higher gain than the card has.
+        if let Some((name, gain)) = open.mixer.follow_gain() {
+            let _ = app.emit("headphone-gain", HeadphoneGain { name, gain });
+        }
         if !visible {
             continue;
         }
@@ -265,6 +426,7 @@ fn main() {
             open_card,
             set_feature,
             apply_equalizer_preset,
+            apply_group_preset,
             save_equalizer_preset,
             delete_equalizer_preset,
             save_profile,
@@ -274,6 +436,12 @@ fn main() {
             export_profile,
             set_output_profile,
             import_profile,
+            save_headphone,
+            delete_headphone,
+            use_headphone,
+            search_autoeq,
+            fetch_autoeq,
+            read_autoeq_file,
             save_report
         ])
         .setup(|app| {

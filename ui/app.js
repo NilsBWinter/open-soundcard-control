@@ -93,7 +93,7 @@ async function flush() {
 /** The page's structure; when it changes, updating in place is not enough. */
 const shape = (s) =>
   JSON.stringify([s.card.id, s.sections.map((x) => x.groups.map((g) => g.features.map((f) => f.id))),
-    s.equalizer?.presets, s.equalizer?.own, s.profiles?.names]);
+    s.equalizer?.presets, s.equalizer?.own, s.profiles?.names, s.headphones?.items]);
 
 function accept(next) {
   const rebuild = !snapshot || shape(snapshot) !== shape(next);
@@ -249,17 +249,48 @@ function group(g) {
   const needs = g.requires && feature(g.requires)
     ? el("p", { class: "needs" }, `Has no effect while “${groupOf(g.requires).label}” is off.`)
     : null;
+  // A group that only applies with one item of a choice, such as an output.
+  const [choiceId, item] = g.applies_with ?? [];
+  const with_ = choiceId != null && feature(choiceId)?.kind.items?.[item] != null
+    ? el("p", { class: "needs" },
+        `Only applies while “${feature(choiceId).label}” is “${tidy(feature(choiceId).kind.items[item])}”.`)
+    : null;
   const node = el("section", { class: "group" },
     el("header", {}, el("h2", {}, g.label), main ? toggle(main, g.label) : null),
     g.help ? el("p", { class: "help" }, g.help) : null,
     needs,
-    el("div", { class: "body" }, ...g.features.filter((f) => f !== main).map(row)));
+    with_,
+    el("div", { class: "body" },
+      g.presets ? groupPresets(g) : null,
+      ...g.features.filter((f) => f !== main).map(row)));
   updaters.set(`group:${g.id}`, () => {
     const blocked = needs != null && !feature(g.requires).values[0];
     if (needs) needs.hidden = !blocked;
-    node.classList.toggle("idle", blocked || (main != null && !feature(main.id).values[0]));
+    const elsewhere = with_ != null && feature(choiceId).values[0] !== item;
+    if (with_) with_.hidden = !elsewhere;
+    node.classList.toggle("idle",
+      blocked || elsewhere || (main != null && !feature(main.id).values[0]));
   });
   return node;
+}
+
+/** Ready-made settings of a group, such as the crossover for a speaker type. */
+function groupPresets(g) {
+  const { label, names } = g.presets;
+  const buttons = names.map((name) => el("button", {
+    onclick: () => {
+      pending.set(`group-preset:${g.id}`, () => invoke("apply_group_preset", { group: g.id, name }));
+      flush();
+    },
+  }, name));
+  updaters.set(`group-presets:${g.id}`, () => {
+    const now = snapshot.sections.flatMap((s) => s.groups).find((x) => x.id === g.id);
+    buttons.forEach((button, index) =>
+      button.setAttribute("aria-pressed", String(names[index] === now?.presets?.active)));
+  });
+  return el("div", { class: "row" },
+    el("div", { class: "head" }, el("span", {}, label)),
+    el("div", { class: "choices", role: "group", "aria-label": label }, ...buttons));
 }
 
 const groupOf = (id) =>
@@ -474,12 +505,203 @@ function profilesPage() {
     outputsGroup());
 }
 
+// -------------------------------------------------------------- headphones
+
+/** The gain the card's limits give an impedance, or null. */
+function headphoneGain(impedance) {
+  const { gains, gain_limits: limits } = snapshot.headphones;
+  if (!gains.length || !(impedance > 0)) return null;
+  return gains[limits.filter((limit) => impedance >= limit).length] ?? null;
+}
+
+function useHeadphone(name) {
+  queue("headphone", async () => {
+    let { snapshot: next, raise } = await invoke("use_headphone", { name, raise: false });
+    if (raise) {
+      accept(next);
+      const ok = await confirm(
+        `Raise the headphone gain to ${tidy(raise)}?`,
+        `“${name}” needs it for its impedance. Take your headphones off or turn the volume down first.`,
+        "Raise",
+      );
+      if (ok) ({ snapshot: next } = await invoke("use_headphone", { name, raise: true }));
+    }
+    return next;
+  });
+}
+
+/** Opens the editor for headphone `original` (null: a new one), filled with
+ *  `filled` if given, such as a curve from AutoEQ. */
+function editHeadphone(original, filled = null) {
+  const { items, bands: labels } = snapshot.headphones;
+  const saved = items.find((h) => h.name === original);
+  const item = filled
+    ? { ...filled, impedance: filled.impedance ?? saved?.impedance ?? null }
+    : saved ?? { name: "", impedance: null, preamp: 0, bands: labels.map(() => 0) };
+  const number = (label, value) => {
+    const input = el("input", {
+      type: "number", min: "-12", max: "12", step: "0.1", value: String(value),
+      "aria-label": `${label} in dB`,
+    });
+    return { row: el("label", {}, el("span", {}, label), input), input };
+  };
+  const preamp = number("Preamp", item.preamp);
+  const bands = labels.map((label, index) => number(label, item.bands[index] ?? 0));
+  $("headphone-bands").replaceChildren(preamp.row, ...bands.map((band) => band.row));
+  $("headphone-title").textContent = original ? `Edit “${original}”` : "Add a headphone";
+  $("headphone-name").value = item.name;
+  const impedance = $("headphone-impedance");
+  impedance.value = item.impedance ?? "";
+  const gainText = () => {
+    const gain = headphoneGain(Number(impedance.value));
+    $("headphone-gain").textContent = gain
+      ? `Gain for this impedance: ${tidy(gain)}.`
+      : "Without an impedance the gain stays as it is.";
+  };
+  impedance.oninput = gainText;
+  gainText();
+
+  const dialog = $("headphone");
+  dialog.returnValue = "cancel";
+  dialog.showModal();
+  dialog.addEventListener("close", () => {
+    const name = $("headphone-name").value.trim();
+    if (dialog.returnValue !== "ok" || !name) return;
+    const ohms = Number(impedance.value);
+    const headphone = {
+      name,
+      impedance: ohms > 0 ? ohms : null,
+      preamp: Number(preamp.input.value) || 0,
+      bands: bands.map((band) => Number(band.input.value) || 0),
+    };
+    queue("headphone", () => invoke("save_headphone", { original: original ?? null, headphone }));
+  }, { once: true });
+}
+
+/** A curve to review: a headphone of the same name gets it in place of its own. */
+function reviewCurve(headphone) {
+  const same = snapshot.headphones.items.some((h) => h.name === headphone.name);
+  editHeadphone(same ? headphone.name : null, headphone);
+}
+
+/** The search field for AutoEQ's measurements, with its results below. */
+function autoeqSearch() {
+  const status = el("p", { class: "help" },
+    "Finds a headphone among AutoEQ's measurements (needs an internet connection the first time).");
+  const results = el("ul", { class: "results" });
+  let timer = null;
+  let asked = 0;
+  const input = el("input", {
+    type: "search", placeholder: "Search AutoEQ, e.g. HD 600", "aria-label": "Search AutoEQ",
+    oninput: () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const query = input.value.trim();
+        const mine = ++asked;
+        if (query.length < 2) return results.replaceChildren();
+        try {
+          if (!results.children.length) status.textContent = "Searching…";
+          const found = await invoke("search_autoeq", { query });
+          if (mine !== asked) return;
+          status.textContent = found.length
+            ? "Choose a measurement to review its curve."
+            : "Nothing found. Try fewer or other words.";
+          results.replaceChildren(...found.map((entry) => el("li", {},
+            el("button", { class: "result", onclick: () => pick(entry) },
+              el("span", { class: "name" }, entry.name),
+              el("span", { class: "state" }, entry.source ? `by ${entry.source}` : "")))));
+        } catch (error) {
+          if (mine === asked) status.textContent = String(error);
+        }
+      }, 250);
+    },
+  });
+  const pick = async (entry) => {
+    try {
+      status.textContent = `Fetching the curve of ${entry.name}…`;
+      reviewCurve(await invoke("fetch_autoeq", { path: entry.path }));
+      status.textContent = `Curve by ${entry.source || "AutoEQ"}. AutoEQ has no impedance: add it from the headphone's specifications.`;
+    } catch (error) {
+      status.textContent = `Could not fetch the curve: ${error}`;
+    }
+  };
+  return el("div", { class: "autoeq" }, input, status, results);
+}
+
+async function importCurve(file) {
+  // A 10-band file is a few hundred bytes.
+  if (file.size > 100_000) return showError(`Cannot import: “${file.name}” is not an AutoEQ 10-band file.`);
+  const name = file.name.replace(/\.txt$/i, "").replace(/\s*FixedBandEQ$/i, "");
+  try {
+    reviewCurve(await invoke("read_autoeq_file", { name, text: await file.text() }));
+  } catch (error) {
+    showError(String(error));
+  }
+}
+
+async function deleteHeadphone(name) {
+  if (await confirm(`Delete “${name}”?`, "Its correction leaves the equalizer.", "Delete")) {
+    queue("headphone", () => invoke("delete_headphone", { name }));
+  }
+}
+
+function headphonesPage() {
+  const { items, output } = snapshot.headphones;
+  const picker = el("input", {
+    type: "file", accept: ".txt,text/plain", hidden: true,
+    onchange: () => {
+      const [file] = picker.files;
+      picker.value = "";
+      if (file) importCurve(file);
+    },
+  });
+  const select = el("select", {
+    "aria-label": "Headphone in use",
+    onchange: () => useHeadphone(select.value || null),
+  }, el("option", { value: "" }, "None"), ...items.map((h) => el("option", { value: h.name }, h.name)));
+  updaters.set("headphone-in-use", () => { select.value = snapshot.headphones.in_use ?? ""; });
+  const rows = items.map((h) => {
+    const gain = headphoneGain(h.impedance);
+    const details = [h.impedance ? `${h.impedance} Ω` : null, gain ? `gain ${tidy(gain)}` : null]
+      .filter(Boolean).join(", ");
+    return el("li", { class: "profile" },
+      el("span", { class: "name" }, h.name), el("span", { class: "state" }, details),
+      el("div", { class: "choices" },
+        el("button", { onclick: () => editHeadphone(h.name) }, "Edit"),
+        el("button", { onclick: () => deleteHeadphone(h.name) }, "Delete")));
+  });
+  return el("div", { class: "groups" },
+    el("section", { class: "group wide" },
+      el("header", {}, el("h2", {}, "In use")),
+      el("p", { class: "help" },
+        `While the output is “${output}”, the equalizer plays this headphone's correction on top of ` +
+        "your settings. The equalizer page keeps showing your settings. Putting one in use also sets " +
+        "the gain its impedance needs, while the headphones play."),
+      el("div", { class: "row" }, el("div", { class: "head" }, el("span", {}, "Headphone")), select)),
+    el("section", { class: "group wide" },
+      el("header", {}, el("h2", {}, "Your headphones")),
+      el("p", { class: "help" }, "A correction curve per headphone, in dB per band, and its impedance."),
+      items.length
+        ? el("ul", { class: "profiles" }, ...rows)
+        : el("p", { class: "empty" }, "No headphones yet."),
+      el("div", { class: "preset-actions" },
+        el("button", { class: "link", onclick: () => editHeadphone(null) }, "Add a headphone…"),
+        el("button", { class: "link", onclick: () => picker.click() }, "Import an AutoEQ 10-band file…"),
+        picker)),
+    el("section", { class: "group wide" },
+      el("header", {}, el("h2", {}, "From AutoEQ")),
+      autoeqSearch()));
+}
+
 function render() {
   updaters = new Map();
-  // Profiles are a page of their own, after the card's sections.
-  const pages = snapshot.profiles
-    ? [...snapshot.sections, { id: "profiles", label: "Profiles", groups: [] }]
-    : snapshot.sections;
+  // The user's headphones and profiles are pages of their own, after the
+  // card's sections.
+  const pages = [
+    ...snapshot.sections,
+    ...(snapshot.headphones ? [{ id: "own-headphones", label: "Your headphones", groups: [] }] : []),
+    ...(snapshot.profiles ? [{ id: "profiles", label: "Profiles", groups: [] }] : []),
+  ];
   const section = pages.find((s) => s.id === sectionId) ?? pages[0];
   sectionId = section?.id;
   $("sections").replaceChildren(...pages.map((s) =>
@@ -489,7 +711,8 @@ function render() {
     }, s.label)));
   $("title").textContent = section?.label ?? "";
   const isBands = (g) => snapshot.equalizer && g.features.some((f) => f.id === snapshot.equalizer.bands[0]);
-  $("content").replaceChildren(section?.id === "profiles" ? profilesPage() : el("div", { class: "groups" },
+  const page = { profiles: profilesPage, "own-headphones": headphonesPage }[section?.id];
+  $("content").replaceChildren(page ? page() : el("div", { class: "groups" },
     ...(section?.groups ?? []).map((g) => (isBands(g) ? equalizer(g) : group(g)))));
   for (const update of [...updaters.values()]) update();
 }
@@ -572,18 +795,31 @@ listen("changed", ({ payload }) => {
   // Ignore news while the user's own changes are still on their way.
   if (snapshot && !sending && payload.card.id === snapshot.card.id) accept(payload);
 });
-listen("profile-applied", async ({ payload: { name, applied } }) => {
+/** Questions raised by the card's own changes, one dialog at a time. */
+let asking = Promise.resolve();
+const askInTurn = (question) => { asking = asking.then(question).catch(showError); };
+
+listen("profile-applied", ({ payload: { name, applied } }) => {
   notice(`Output switched: now using “${name}”.` +
     (applied.failed.length ? ` The card did not take: ${applied.failed.join(", ")}.` : ""));
-  if (applied.held_back.length) {
+  if (!applied.held_back.length) return;
+  askInTurn(async () => {
     const ok = await confirm(
       `Also raise ${applied.held_back.join(", ")}?`,
       `“${name}” has these louder than they are now. Take your headphones off or turn the volume down first.`,
       "Raise",
     );
     if (ok) queue("profile", async () => (await invoke("apply_profile", { name, raise: true })).snapshot);
-  }
+  });
 });
+listen("headphone-gain", ({ payload: { name, gain } }) => askInTurn(async () => {
+  const ok = await confirm(
+    `Raise the headphone gain to ${tidy(gain)}?`,
+    `“${name}” is in use and needs it for its impedance. Take your headphones off or turn the volume down first.`,
+    "Raise",
+  );
+  if (ok) queue("headphone", async () => (await invoke("use_headphone", { name, raise: true })).snapshot);
+}));
 listen("profile-failed", ({ payload }) => showError(`Could not switch the profile: ${payload}`));
 listen("card-lost", ({ payload }) => showEmpty("The sound card is gone", payload));
 start();

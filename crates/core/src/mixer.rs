@@ -3,6 +3,7 @@
 use serde::Serialize;
 
 use crate::catalog::{self, Catalog, Equalizer, Unit};
+use crate::headphones::{Headphone, InCard, InUse};
 use crate::model::{CardInfo, ControlKey, Error, Interface, Kind, RawControl, Result, Scale};
 use crate::platform::Card;
 use crate::profiles::{OutputProfile, Profile};
@@ -10,7 +11,9 @@ use crate::sbcommand;
 use crate::store::{self, Store};
 use crate::user_presets::UserPreset;
 
+mod headphones;
 mod profile;
+pub use headphones::HeadphonesView;
 pub use profile::{Applied, OutputView, ProfilesView};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -21,6 +24,7 @@ pub struct Snapshot {
     pub sections: Vec<SectionView>,
     pub equalizer: Option<EqualizerView>,
     pub profiles: Option<ProfilesView>,
+    pub headphones: Option<HeadphonesView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -37,7 +41,20 @@ pub struct GroupView {
     pub help: String,
     /// Id of the toggle that has to be on for this group to do anything.
     pub requires: Option<String>,
+    /// Id of a choice, and the item it needs for this group to apply.
+    pub applies_with: Option<(String, i64)>,
     pub features: Vec<FeatureView>,
+    /// Ready-made settings for this group.
+    pub presets: Option<GroupPresetsView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GroupPresetsView {
+    /// What the presets choose, e.g. "Speaker type".
+    pub label: String,
+    pub names: Vec<String>,
+    /// The preset the group's values match.
+    pub active: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -77,6 +94,13 @@ pub struct Mixer {
     last_output: Option<String>,
     /// The profile kept in place after an output switch.
     keeping: Option<profile::Keeping>,
+    /// The user's own headphones, the one in use per output, and the
+    /// correction the card's equalizer holds now.
+    headphones: Store<Headphone>,
+    in_use: Store<InUse>,
+    in_card: Store<InCard>,
+    /// The output item seen by the last `follow_gain`.
+    gain_output: Option<i64>,
 }
 
 /// An equalizer preset for the current output, in dB.
@@ -145,6 +169,10 @@ impl Mixer {
             outputs: Store::default(),
             last_output: None,
             keeping: None,
+            headphones: Store::default(),
+            in_use: Store::default(),
+            in_card: Store::default(),
+            gain_output: None,
         }
     }
 
@@ -154,6 +182,9 @@ impl Mixer {
         self.own = Store::load(folder.join("equalizer-presets.json"));
         self.profiles = Store::load(folder.join("profiles.json"));
         self.outputs = Store::load(folder.join("output-profiles.json"));
+        self.headphones = Store::load(folder.join("headphones.json"));
+        self.in_use = Store::load(folder.join("headphones-in-use.json"));
+        self.in_card = Store::load(folder.join("correction-in-card.json"));
         self
     }
 
@@ -172,7 +203,8 @@ impl Mixer {
                         // show what is there instead of failing.
                         let key = ControlKey::mixer(feature.control);
                         let position = controls.iter().position(|c| c.key == key)?;
-                        let control = feature.present(controls.swap_remove(position));
+                        let mut control = feature.present(controls.swap_remove(position));
+                        self.take_out_correction(feature.id, &mut control);
                         Some(FeatureView {
                             id: feature.id.into(),
                             label: feature.label.into(),
@@ -191,6 +223,8 @@ impl Mixer {
                         label: group.label.into(),
                         help: group.help.into(),
                         requires: catalog::requirement(self.catalog, group.id),
+                        applies_with: catalog::applies_with(self.catalog, group.id),
+                        presets: self.group_presets(group.id, &features),
                         features,
                     });
                 }
@@ -210,6 +244,7 @@ impl Mixer {
             .and_then(|equalizer| self.equalizer_view(&equalizer, &sections));
 
         let profiles = self.profiles_view(&sections);
+        let headphones = self.headphones_view();
 
         let hidden = self.catalog.map_or(&[][..], |catalog| catalog.hidden);
         controls.retain(|control| !hidden.contains(&control.key.name.as_str()));
@@ -221,6 +256,7 @@ impl Mixer {
             sections,
             equalizer,
             profiles,
+            headphones,
         })
     }
 
@@ -234,7 +270,111 @@ impl Mixer {
         // Choices named by the catalog also limit what may be written.
         let (key, control) = self.presented(id)?;
         let values = control.sanitize(values)?;
-        self.card.write(&key, &values)
+        let Some(catalog) = self.catalog else {
+            return self.card.write(&key, &values);
+        };
+        let choice = values.first().copied();
+        let mut written = match catalog.feature(id) {
+            Some(feature) => feature.driver_values(values),
+            None => values,
+        };
+        // The equalizer preamp also holds a headphone's correction.
+        if self.equalizer_slot(id).is_some() {
+            self.put_in_correction(id, &control, &mut written);
+            written = self.card.control(&key)?.sanitize(&written)?;
+        }
+        match self.card.write(&key, &written) {
+            Ok(()) => self.write_linked(catalog, id, choice).map(|_| ()),
+            // A driver may refuse a value that does not fit a linked control
+            // yet (the AE-5 Plus refuses 5.1 speakers while the channel
+            // layout is stereo): then the linked controls go first.
+            Err(error) => {
+                if !self.write_linked(catalog, id, choice)? {
+                    return Err(error);
+                }
+                self.card.write(&key, &written)
+            }
+        }
+    }
+
+    /// Writes the controls linked to a choice; returns whether any changed.
+    fn write_linked(&self, catalog: &Catalog, id: &str, choice: Option<i64>) -> Result<bool> {
+        let mut changed = false;
+        for linked in catalog.linked.iter().filter(|linked| linked.feature == id) {
+            let value = choice
+                .and_then(|choice| usize::try_from(choice).ok())
+                .and_then(|choice| linked.values.get(choice).copied());
+            let Some(value) = value.filter(|value| *value != catalog::Linked::KEEP) else {
+                continue;
+            };
+            let key = ControlKey::mixer(linked.control);
+            let control = self.card.control(&key)?;
+            if control.values.first() == Some(&value)
+                || control.values.first() == linked.unless.as_ref()
+            {
+                continue;
+            }
+            self.card.write(&key, &control.sanitize(&[value])?)?;
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    /// Applies one of a group's ready-made settings. What it would raise,
+    /// where raising asks first, is left alone.
+    pub fn apply_group_preset(&self, group: &str, name: &str) -> Result<()> {
+        let settings = self
+            .catalog
+            .into_iter()
+            .flat_map(|catalog| catalog.presets)
+            .filter(|presets| presets.group == group)
+            .flat_map(|presets| presets.presets)
+            .find(|(preset, _)| *preset == name)
+            .map(|(_, settings)| *settings)
+            .ok_or_else(|| Error::NoSuchPreset(name.into()))?;
+        for (id, value) in settings {
+            let (_, control) = self.presented(id)?;
+            let target = profile::target(&control, &[*value]);
+            let louder = target.iter().zip(&control.values).any(|(t, c)| t > c);
+            let careful = self
+                .catalog
+                .and_then(|catalog| catalog.feature(id))
+                .is_some_and(|feature| feature.confirm_increase);
+            if target != control.values && !(careful && louder) {
+                self.set(id, &target)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A group's presets as the UI sees them, with the one the current
+    /// values match.
+    fn group_presets(&self, group: &str, features: &[FeatureView]) -> Option<GroupPresetsView> {
+        let presets = self
+            .catalog?
+            .presets
+            .iter()
+            .find(|presets| presets.group == group)?;
+        let matches = |settings: &[(&str, f64)]| {
+            settings.iter().all(|(id, value)| {
+                features.iter().any(|feature| {
+                    feature.id == *id && profile::target_of(feature, &[*value]) == feature.values
+                })
+            })
+        };
+        Some(GroupPresetsView {
+            label: presets.label.into(),
+            names: presets
+                .presets
+                .iter()
+                .map(|(name, _)| name.to_string())
+                .collect(),
+            active: presets
+                .presets
+                .iter()
+                .find(|(_, settings)| matches(settings))
+                .map(|(name, _)| name.to_string()),
+        })
     }
 
     /// The control behind a feature, as the catalog presents it.
@@ -243,6 +383,7 @@ impl Mixer {
         let mut control = self.card.control(&key)?;
         if let Some(feature) = self.catalog.and_then(|catalog| catalog.feature(id)) {
             control = feature.present(control);
+            self.take_out_correction(id, &mut control);
         }
         Ok((key, control))
     }
@@ -261,24 +402,33 @@ impl Mixer {
             .zip(&preset.bands)
             .map(|(id, db)| {
                 let (_, control) = self.presented(id)?;
-                Ok(position(
+                let mut value = [position(
                     &control.kind,
                     control.scale.as_ref(),
                     equalizer.zero,
                     *db,
-                ))
+                )];
+                self.put_in_correction(id, &control, &mut value);
+                Ok(value[0])
             })
             .collect::<Result<Vec<_>>>()?;
         if let (Some(id), Some(db)) = (equalizer.preamp, preset.preamp) {
             let (key, control) = self.presented(id)?;
-            let target = position(&control.kind, control.scale.as_ref(), equalizer.zero, db);
+            let mut target = [position(
+                &control.kind,
+                control.scale.as_ref(),
+                equalizer.zero,
+                db,
+            )];
             // Raising it can be loud, so only the user does that, when asked.
             if control
                 .values
                 .first()
-                .is_some_and(|current| target <= *current)
+                .is_some_and(|current| target[0] <= *current)
             {
-                self.card.write(&key, &control.sanitize(&[target])?)?;
+                self.put_in_correction(id, &control, &mut target);
+                self.card
+                    .write(&key, &self.card.control(&key)?.sanitize(&target)?)?;
             }
         }
         self.write_equalizer(&equalizer, &values)
@@ -428,8 +578,12 @@ impl Mixer {
     }
 
     fn set_band(&self, equalizer: &Equalizer, band: usize, values: &[i64]) -> Result<()> {
-        let key = self.key(equalizer.bands[band])?;
-        let target = self.card.control(&key)?.sanitize(values)?;
+        let id = equalizer.bands[band];
+        let (key, shown) = self.presented(id)?;
+        // What the user set, then with a headphone's correction.
+        let mut target = shown.sanitize(values)?;
+        self.put_in_correction(id, &shown, &mut target);
+        let target = self.card.control(&key)?.sanitize(&target)?;
         let driver_preset_active = match equalizer.driver_preset {
             Some((control, neutral)) => {
                 self.card.control(&ControlKey::mixer(control))?.values != [neutral]
@@ -529,6 +683,8 @@ fn advanced(controls: Vec<RawControl>) -> Option<SectionView> {
             label: label.into(),
             help: help.into(),
             requires: None,
+            applies_with: None,
+            presets: None,
             features: controls.into_iter().map(raw_feature).collect(),
         }
     })
