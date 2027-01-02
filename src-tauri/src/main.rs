@@ -127,6 +127,53 @@ fn set_output_profile(
     app.change(|mixer| mixer.set_output_profile(output, profile))
 }
 
+/// Adds a headphone, or replaces the one named `original`.
+#[tauri::command(async)]
+fn save_headphone(
+    app: State<App>,
+    original: Option<&str>,
+    headphone: soundcard_core::headphones::Headphone,
+) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.save_headphone(original, headphone))
+}
+
+#[tauri::command(async)]
+fn delete_headphone(app: State<App>, name: &str) -> Result<Snapshot, String> {
+    app.change(|mixer| mixer.delete_headphone(name))
+}
+
+/// A higher gain the headphone in use needs, after a switch to it.
+#[derive(Clone, serde::Serialize)]
+struct HeadphoneGain {
+    name: String,
+    gain: String,
+}
+
+#[derive(serde::Serialize)]
+struct HeadphoneUsed {
+    snapshot: Snapshot,
+    /// The higher gain it needs, when that was not set without `raise`.
+    raise: Option<String>,
+}
+
+/// Puts a headphone in use (none for `None`); with `raise` also a higher gain.
+#[tauri::command(async)]
+fn use_headphone(
+    app: State<App>,
+    name: Option<&str>,
+    raise: bool,
+) -> Result<HeadphoneUsed, String> {
+    let mut held = None;
+    let snapshot = app.change(|mixer| {
+        held = mixer.use_headphone(name, raise)?;
+        Ok(())
+    })?;
+    Ok(HeadphoneUsed {
+        snapshot,
+        raise: held,
+    })
+}
+
 /// Writes the profile to the documents folder and returns the file's path.
 #[tauri::command(async)]
 fn export_profile(handle: AppHandle, app: State<App>, name: &str) -> Result<String, String> {
@@ -244,6 +291,10 @@ fn watch(app: &AppHandle) {
                 Err(error) => app.emit("profile-failed", format!("{name}: {error}")),
             };
         }
+        // The headphone in use may need a higher gain than the card has.
+        if let Some((name, gain)) = open.mixer.follow_gain() {
+            let _ = app.emit("headphone-gain", HeadphoneGain { name, gain });
+        }
         if !visible {
             continue;
         }
@@ -280,6 +331,9 @@ fn main() {
             export_profile,
             set_output_profile,
             import_profile,
+            save_headphone,
+            delete_headphone,
+            use_headphone,
             save_report
         ])
         .setup(|app| {

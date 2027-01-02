@@ -8,7 +8,7 @@
 
 use super::{
     careful, choice, feature, mapped, percent, with_unit, Catalog, Equalizer, Feature, Group,
-    GroupPresets, Linked, SbCommandPresets, Section, Unit,
+    GroupPresets, Headphones, Linked, SbCommandPresets, Section, Unit,
 };
 use crate::model::CardInfo;
 
@@ -436,6 +436,11 @@ static AE5_PLUS: Catalog = Catalog {
     // The driver keeps one speaker setup per output and throws away changes
     // made while the headphones play (2027-01-02).
     applies_with: &[("setup", "output.select", 1)],
+    // Low 16–31, Normal 32–149, High 150–600 ohms.
+    headphones: Some(Headphones {
+        output: 0,
+        gain: Some(("headphone.gain", &[32.0, 150.0])),
+    }),
     // What Sound Blaster Command writes along with the configuration
     // (watched 2027-01-01); the driver does not do it by itself (2027-01-02).
     linked: &[

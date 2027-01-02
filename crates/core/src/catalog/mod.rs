@@ -218,6 +218,18 @@ pub struct Catalog {
     pub presets: &'static [GroupPresets],
     /// Controls to write along with a choice, as the manufacturer's app does.
     pub linked: &'static [Linked],
+    /// The user's own headphones, if the card has an output for them.
+    pub headphones: Option<Headphones>,
+}
+
+/// What the card offers for the user's own headphones.
+#[derive(Debug, Clone, Copy)]
+pub struct Headphones {
+    /// Item of the output switch ([`Catalog::output`]) that plays on them.
+    pub output: i64,
+    /// Feature id of the headphone gain, and the impedance in ohms from
+    /// which each next item applies (e.g. `[32.0, 150.0]`).
+    pub gain: Option<(&'static str, &'static [f64])>,
 }
 
 /// A control written after a choice feature, with a value per choice.

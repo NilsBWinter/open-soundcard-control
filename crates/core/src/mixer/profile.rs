@@ -267,6 +267,10 @@ impl Mixer {
     /// For a few seconds after that, a profile that another program changed
     /// back is applied again, quietly.
     pub fn follow_output(&mut self) -> Option<(String, Result<Applied>)> {
+        // First the headphone correction for the new output, so that the
+        // profile's equalizer comes on top of the right one. A failure
+        // leaves it for the next call.
+        let _ = self.keep_correction();
         let now = self.current_output()?;
         let before = self.last_output.replace(now.clone())?;
         if before == now {

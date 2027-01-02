@@ -93,7 +93,7 @@ async function flush() {
 /** The page's structure; when it changes, updating in place is not enough. */
 const shape = (s) =>
   JSON.stringify([s.card.id, s.sections.map((x) => x.groups.map((g) => g.features.map((f) => f.id))),
-    s.equalizer?.presets, s.equalizer?.own, s.profiles?.names]);
+    s.equalizer?.presets, s.equalizer?.own, s.profiles?.names, s.headphones?.items]);
 
 function accept(next) {
   const rebuild = !snapshot || shape(snapshot) !== shape(next);
@@ -505,12 +505,125 @@ function profilesPage() {
     outputsGroup());
 }
 
+// -------------------------------------------------------------- headphones
+
+/** The gain the card's limits give an impedance, or null. */
+function headphoneGain(impedance) {
+  const { gains, gain_limits: limits } = snapshot.headphones;
+  if (!gains.length || !(impedance > 0)) return null;
+  return gains[limits.filter((limit) => impedance >= limit).length] ?? null;
+}
+
+function useHeadphone(name) {
+  queue("headphone", async () => {
+    let { snapshot: next, raise } = await invoke("use_headphone", { name, raise: false });
+    if (raise) {
+      accept(next);
+      const ok = await confirm(
+        `Raise the headphone gain to ${tidy(raise)}?`,
+        `“${name}” needs it for its impedance. Take your headphones off or turn the volume down first.`,
+        "Raise",
+      );
+      if (ok) ({ snapshot: next } = await invoke("use_headphone", { name, raise: true }));
+    }
+    return next;
+  });
+}
+
+function editHeadphone(original) {
+  const { items, bands: labels } = snapshot.headphones;
+  const item = items.find((h) => h.name === original)
+    ?? { name: "", impedance: null, preamp: 0, bands: labels.map(() => 0) };
+  const number = (label, value) => {
+    const input = el("input", {
+      type: "number", min: "-12", max: "12", step: "0.1", value: String(value),
+      "aria-label": `${label} in dB`,
+    });
+    return { row: el("label", {}, el("span", {}, label), input), input };
+  };
+  const preamp = number("Preamp", item.preamp);
+  const bands = labels.map((label, index) => number(label, item.bands[index] ?? 0));
+  $("headphone-bands").replaceChildren(preamp.row, ...bands.map((band) => band.row));
+  $("headphone-title").textContent = original ? `Edit “${original}”` : "Add a headphone";
+  $("headphone-name").value = item.name;
+  const impedance = $("headphone-impedance");
+  impedance.value = item.impedance ?? "";
+  const gainText = () => {
+    const gain = headphoneGain(Number(impedance.value));
+    $("headphone-gain").textContent = gain
+      ? `Gain for this impedance: ${tidy(gain)}.`
+      : "Without an impedance the gain stays as it is.";
+  };
+  impedance.oninput = gainText;
+  gainText();
+
+  const dialog = $("headphone");
+  dialog.returnValue = "cancel";
+  dialog.showModal();
+  dialog.addEventListener("close", () => {
+    const name = $("headphone-name").value.trim();
+    if (dialog.returnValue !== "ok" || !name) return;
+    const ohms = Number(impedance.value);
+    const headphone = {
+      name,
+      impedance: ohms > 0 ? ohms : null,
+      preamp: Number(preamp.input.value) || 0,
+      bands: bands.map((band) => Number(band.input.value) || 0),
+    };
+    queue("headphone", () => invoke("save_headphone", { original: original ?? null, headphone }));
+  }, { once: true });
+}
+
+async function deleteHeadphone(name) {
+  if (await confirm(`Delete “${name}”?`, "Its correction leaves the equalizer.", "Delete")) {
+    queue("headphone", () => invoke("delete_headphone", { name }));
+  }
+}
+
+function headphonesPage() {
+  const { items, output } = snapshot.headphones;
+  const select = el("select", {
+    "aria-label": "Headphone in use",
+    onchange: () => useHeadphone(select.value || null),
+  }, el("option", { value: "" }, "None"), ...items.map((h) => el("option", { value: h.name }, h.name)));
+  updaters.set("headphone-in-use", () => { select.value = snapshot.headphones.in_use ?? ""; });
+  const rows = items.map((h) => {
+    const gain = headphoneGain(h.impedance);
+    const details = [h.impedance ? `${h.impedance} Ω` : null, gain ? `gain ${tidy(gain)}` : null]
+      .filter(Boolean).join(", ");
+    return el("li", { class: "profile" },
+      el("span", { class: "name" }, h.name), el("span", { class: "state" }, details),
+      el("div", { class: "choices" },
+        el("button", { onclick: () => editHeadphone(h.name) }, "Edit"),
+        el("button", { onclick: () => deleteHeadphone(h.name) }, "Delete")));
+  });
+  return el("div", { class: "groups" },
+    el("section", { class: "group wide" },
+      el("header", {}, el("h2", {}, "In use")),
+      el("p", { class: "help" },
+        `While the output is “${output}”, the equalizer plays this headphone's correction on top of ` +
+        "your settings. The equalizer page keeps showing your settings. Putting one in use also sets " +
+        "the gain its impedance needs, while the headphones play."),
+      el("div", { class: "row" }, el("div", { class: "head" }, el("span", {}, "Headphone")), select)),
+    el("section", { class: "group wide" },
+      el("header", {}, el("h2", {}, "Your headphones")),
+      el("p", { class: "help" }, "A correction curve per headphone, in dB per band, and its impedance."),
+      items.length
+        ? el("ul", { class: "profiles" }, ...rows)
+        : el("p", { class: "empty" }, "No headphones yet."),
+      el("div", { class: "preset-actions" },
+        el("button", { class: "link", onclick: () => editHeadphone(null) }, "Add a headphone…"))));
+}
+
 function render() {
   updaters = new Map();
-  // Profiles are a page of their own, after the card's sections.
-  const pages = snapshot.profiles
-    ? [...snapshot.sections, { id: "profiles", label: "Profiles", groups: [] }]
-    : snapshot.sections;
+  // The user's headphones and profiles are pages of their own, after the
+  // card's sections.
+  const pages = [
+    ...snapshot.sections,
+    ...(snapshot.headphones ? [{ id: "own-headphones", label: "Your headphones", groups: [] }] : []),
+    ...(snapshot.profiles ? [{ id: "profiles", label: "Profiles", groups: [] }] : []),
+  ];
   const section = pages.find((s) => s.id === sectionId) ?? pages[0];
   sectionId = section?.id;
   $("sections").replaceChildren(...pages.map((s) =>
@@ -520,7 +633,8 @@ function render() {
     }, s.label)));
   $("title").textContent = section?.label ?? "";
   const isBands = (g) => snapshot.equalizer && g.features.some((f) => f.id === snapshot.equalizer.bands[0]);
-  $("content").replaceChildren(section?.id === "profiles" ? profilesPage() : el("div", { class: "groups" },
+  const page = { profiles: profilesPage, "own-headphones": headphonesPage }[section?.id];
+  $("content").replaceChildren(page ? page() : el("div", { class: "groups" },
     ...(section?.groups ?? []).map((g) => (isBands(g) ? equalizer(g) : group(g)))));
   for (const update of [...updaters.values()]) update();
 }
@@ -603,18 +717,31 @@ listen("changed", ({ payload }) => {
   // Ignore news while the user's own changes are still on their way.
   if (snapshot && !sending && payload.card.id === snapshot.card.id) accept(payload);
 });
-listen("profile-applied", async ({ payload: { name, applied } }) => {
+/** Questions raised by the card's own changes, one dialog at a time. */
+let asking = Promise.resolve();
+const askInTurn = (question) => { asking = asking.then(question).catch(showError); };
+
+listen("profile-applied", ({ payload: { name, applied } }) => {
   notice(`Output switched: now using “${name}”.` +
     (applied.failed.length ? ` The card did not take: ${applied.failed.join(", ")}.` : ""));
-  if (applied.held_back.length) {
+  if (!applied.held_back.length) return;
+  askInTurn(async () => {
     const ok = await confirm(
       `Also raise ${applied.held_back.join(", ")}?`,
       `“${name}” has these louder than they are now. Take your headphones off or turn the volume down first.`,
       "Raise",
     );
     if (ok) queue("profile", async () => (await invoke("apply_profile", { name, raise: true })).snapshot);
-  }
+  });
 });
+listen("headphone-gain", ({ payload: { name, gain } }) => askInTurn(async () => {
+  const ok = await confirm(
+    `Raise the headphone gain to ${tidy(gain)}?`,
+    `“${name}” is in use and needs it for its impedance. Take your headphones off or turn the volume down first.`,
+    "Raise",
+  );
+  if (ok) queue("headphone", async () => (await invoke("use_headphone", { name, raise: true })).snapshot);
+}));
 listen("profile-failed", ({ payload }) => showError(`Could not switch the profile: ${payload}`));
 listen("card-lost", ({ payload }) => showEmpty("The sound card is gone", payload));
 start();

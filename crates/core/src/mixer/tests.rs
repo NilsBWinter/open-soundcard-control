@@ -292,6 +292,173 @@ fn speaker_types_set_the_bass_frequency() {
     assert!(mixer.apply_group_preset("setup", "Desktop").is_err());
 }
 
+/// `soundcore()` with the output switch, the equalizer and the headphone
+/// gain, playing on headphones.
+fn soundcore_with_equalizer() -> FakeCard {
+    let card = soundcore();
+    let db = |low: f64, high: f64| {
+        Some(Scale {
+            low,
+            high,
+            unit: String::new(),
+        })
+    };
+    let mut controls = card.controls.lock().unwrap();
+    controls.push(control("16777217.15", range(0, i64::from(u32::MAX)), &[0]));
+    let mut preamp = control("268435472.1", range(0, 24), &[12]);
+    preamp.scale = db(-12.0, 12.0);
+    controls.push(preamp);
+    for band in 2..12 {
+        let mut control = control(&format!("268435472.{band}"), range(0, 480), &[240]);
+        control.scale = db(-24.0, 24.0);
+        controls.push(control);
+    }
+    drop(controls);
+    card
+}
+
+fn shown(mixer: &Mixer, id: &str) -> i64 {
+    mixer.presented(id).unwrap().1.values[0]
+}
+
+#[test]
+fn a_headphones_correction_is_added_but_not_shown() {
+    let folder = std::env::temp_dir().join(format!("osc-headphones-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let card = soundcore_with_equalizer();
+    let mut mixer = card.mixer().with_storage(&folder);
+    let mut bands = vec![0.0; 10];
+    (bands[0], bands[9]) = (1.0, -9.3);
+    let headphone = crate::headphones::Headphone {
+        name: "HD 600".into(),
+        impedance: Some(300.0),
+        preamp: -2.3,
+        bands,
+    };
+    mixer.save_headphone(None, headphone).unwrap();
+    // Not in use yet: nothing changes.
+    assert_eq!(card.values("268435472.2"), [240]);
+
+    // In use: the card gets the correction, the user still sees 0 dB. The
+    // preamp rounds towards quieter. A higher gain asks first.
+    let asked = mixer.use_headphone(Some("HD 600"), false).unwrap();
+    assert_eq!(asked.as_deref(), Some("High (150–600 Ω)"));
+    assert_eq!(card.values("16777217.16"), [1]);
+    assert_eq!(card.values("268435472.2"), [250]);
+    assert_eq!(card.values("268435472.11"), [147]);
+    assert_eq!(card.values("268435472.1"), [9]);
+    assert_eq!(
+        (shown(&mixer, "eq.band0"), shown(&mixer, "eq.preamp")),
+        (240, 12)
+    );
+    let view = mixer.snapshot().unwrap().headphones.unwrap();
+    assert_eq!(
+        (view.output.as_str(), view.in_use.as_deref()),
+        ("Headphones", Some("HD 600"))
+    );
+
+    // A band the user sets keeps the correction on top.
+    mixer.set("eq.band0", &[270]).unwrap();
+    assert_eq!(card.values("268435472.2"), [280]);
+
+    // Speakers play without it; back on headphones it returns.
+    card.write(&ControlKey::mixer("16777217.15"), &[1]).unwrap();
+    assert!(mixer.keep_correction().unwrap());
+    assert_eq!(card.values("268435472.2"), [270]);
+    assert_eq!(card.values("268435472.1"), [12]);
+    card.write(&ControlKey::mixer("16777217.15"), &[0]).unwrap();
+    mixer.keep_correction().unwrap();
+    assert_eq!(card.values("268435472.2"), [280]);
+
+    // After a restart the correction in the card is known, not added again.
+    let mut again = card.mixer().with_storage(&folder);
+    assert!(!again.keep_correction().unwrap());
+    assert_eq!(shown(&again, "eq.band0"), 270);
+    assert_eq!(card.values("268435472.2"), [280]);
+
+    // Raising the gain when the user agrees; none in use removes it all.
+    again.use_headphone(Some("HD 600"), true).unwrap();
+    assert_eq!(card.values("16777217.16"), [2]);
+    again.use_headphone(None, false).unwrap();
+    assert_eq!(card.values("268435472.2"), [270]);
+    assert_eq!(card.values("268435472.11"), [240]);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn switching_to_headphones_sets_the_gain_they_need() {
+    let card = soundcore_with_equalizer();
+    let output = ControlKey::mixer("16777217.15");
+    let gain = "16777217.16";
+    let mut mixer = card.mixer();
+    let mut headphone = crate::headphones::Headphone {
+        name: "IEM".into(),
+        impedance: Some(20.0),
+        preamp: 0.0,
+        bands: vec![0.0; 10],
+    };
+    mixer.save_headphone(None, headphone.clone()).unwrap();
+    card.write(&output, &[1]).unwrap();
+    // Chosen while the speakers play: the gain waits for the headphones.
+    mixer.use_headphone(Some("IEM"), false).unwrap();
+    assert_eq!(card.values(gain), [1]);
+    assert_eq!(mixer.follow_gain(), None);
+    card.write(&output, &[0]).unwrap();
+    // Lower: set right away.
+    assert_eq!(mixer.follow_gain(), None);
+    assert_eq!(card.values(gain), [0]);
+
+    // Higher: only asked for.
+    headphone.impedance = Some(300.0);
+    mixer.save_headphone(Some("IEM"), headphone).unwrap();
+    card.write(&output, &[1]).unwrap();
+    assert_eq!(mixer.follow_gain(), None);
+    card.write(&output, &[0]).unwrap();
+    assert_eq!(
+        mixer.follow_gain(),
+        Some(("IEM".into(), "High (150–600 Ω)".into()))
+    );
+    assert_eq!(card.values(gain), [0]);
+    // Nothing more while the output stays.
+    assert_eq!(mixer.follow_gain(), None);
+}
+
+#[test]
+fn renaming_or_deleting_a_headphone_keeps_the_card_right() {
+    let card = soundcore_with_equalizer();
+    let mut mixer = card.mixer();
+    let headphone = crate::headphones::Headphone {
+        name: "Old".into(),
+        impedance: None,
+        preamp: 0.0,
+        bands: vec![2.0; 10],
+    };
+    mixer.save_headphone(None, headphone.clone()).unwrap();
+    mixer.use_headphone(Some("Old"), false).unwrap();
+    assert_eq!(card.values("268435472.5"), [260]);
+    let renamed = crate::headphones::Headphone {
+        name: "New".into(),
+        bands: vec![3.0; 10],
+        ..headphone.clone()
+    };
+    mixer.save_headphone(Some("Old"), renamed).unwrap();
+    let view = mixer.snapshot().unwrap().headphones.unwrap();
+    assert_eq!(view.in_use.as_deref(), Some("New"));
+    assert_eq!(card.values("268435472.5"), [270]);
+    assert!(matches!(
+        mixer.save_headphone(
+            None,
+            crate::headphones::Headphone {
+                name: "New".into(),
+                ..headphone
+            }
+        ),
+        Err(Error::Exists(_))
+    ));
+    mixer.delete_headphone("New").unwrap();
+    assert_eq!(card.values("268435472.5"), [240]);
+}
+
 #[test]
 fn raw_ids_work_with_colons_in_the_name() {
     let card = FakeCard::ae5();

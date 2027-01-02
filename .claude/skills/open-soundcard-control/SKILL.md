@@ -221,7 +221,7 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 | 3c | Switch profiles automatically with the output (`follow_output`, `examples/follow.rs`) | v0.4.0; with SB Command running since v0.4.1, tested |
 | 4 | User-defined speaker and headphone parameters | scope agreed (4a, 4b, 4c); 4a in progress (`feature/speaker-headphone`) |
 | 4a | Parity: speaker setup, headphone model, headphone load (`HPLoadSelect`) | 4a-1 built, user test pending; 4a-2 (choosing Creative's headphone model, type-5 `Active Preset`) parked |
-| 4b | Own headphones: correction curve (separate from the EQ), settings from the specifications | open |
+| 4b | Own headphones: correction curve (separate from the EQ), settings from the specifications | 4b-1 (by hand, gain from impedance) tested on Windows; 4b-2 AutoEQ import with online search |
 | 4c | Own speaker setups: distances -> delays, levels, polarity; named, usable in profiles | open |
 | 5 | Remaining parity: tray and hotkeys, RGB, direct mode; Linux: Scout Mode, encoder, calibration | open (Windows has Scout Mode, encoders and speaker calibration since v0.3.0) |
 | 6 | More Creative cards, then other manufacturers | open |
@@ -289,3 +289,23 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
   play. A catalog can say a group only applies with one item of a choice (`applies_with`); the page greys it
   out with a note otherwise. Windows: speaker setup with Output = Speakers. Switching to full-range is reset by
   the driver when the channel layout changes.
+- 2027-01-02: 4b decisions (user): correction curves by hand or from AutoEQ; impedance sets the headphone gain
+  (raising still asks); no volume limit yet (the card's output voltage per gain is unknown). The card has one
+  equalizer, so the correction is added to the user's bands and preamp when writing and subtracted when reading;
+  the correction in the card is remembered in a file so it is never added twice. 4b-1: own headphones by hand;
+  4b-2: AutoEQ import with a search field filled from the AutoEQ project while online (user's wish).
+- **AutoEQ** (github.com/jaakkopasanen/AutoEq, MIT, checked 2027-01-02): `results/INDEX.md` (~850 kB, ~8,800
+  lines `- [Name](./<source>/<rig>/<Name>) by <source> [on <rig>]`) lists every measurement; the 10-band file is
+  `results/<path>/<Name> FixedBandEQ.txt` (`Preamp: -2.3 dB`, then `Filter n: ON PK Fc 31 Hz Gain -0.0 dB Q 1.41`
+  for 31 Hz to 16 kHz, the card's bands). Fetch from raw.githubusercontent.com at runtime; do not copy into the repo.
+- 2027-01-02: 4b-1 built (`headphones.rs`, `mixer/headphones.rs`): `Catalog.headphones` names the output item and
+  the gain limits (Windows: item 0, `[32, 150]` ohms; Linux left off until the driver's item order is known).
+  `presented` and the snapshot take the correction in the card out, writes put it in; the preamp's correction
+  rounds towards quieter (its steps are 1 dB). `keep_correction` runs first in `follow_output` (every second) and
+  after each headphone change; `correction-in-card.json` remembers what the card holds. Gain from the impedance
+  is only set while the headphones play (the driver keeps one per output); raising asks. Known gap: when SB
+  Command loads its own equalizer on an output switch, the remembered correction is no longer in the card.
+- 2027-01-02: 4b-1 tested by the user (steps 1–6 fine). Choosing a headphone while the speakers played set no
+  gain and asked nothing, which surprised the user: now `follow_gain` (watcher, every second) sets the gain on each
+  switch to the headphones output, lowering at once and asking before raising (event `headphone-gain`). Questions
+  from events wait for each other (`askInTurn` in the page), since they share one dialog.

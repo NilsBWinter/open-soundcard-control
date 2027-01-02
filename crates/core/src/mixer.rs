@@ -3,6 +3,7 @@
 use serde::Serialize;
 
 use crate::catalog::{self, Catalog, Equalizer, Unit};
+use crate::headphones::{Headphone, InCard, InUse};
 use crate::model::{CardInfo, ControlKey, Error, Interface, Kind, RawControl, Result, Scale};
 use crate::platform::Card;
 use crate::profiles::{OutputProfile, Profile};
@@ -10,7 +11,9 @@ use crate::sbcommand;
 use crate::store::{self, Store};
 use crate::user_presets::UserPreset;
 
+mod headphones;
 mod profile;
+pub use headphones::HeadphonesView;
 pub use profile::{Applied, OutputView, ProfilesView};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -21,6 +24,7 @@ pub struct Snapshot {
     pub sections: Vec<SectionView>,
     pub equalizer: Option<EqualizerView>,
     pub profiles: Option<ProfilesView>,
+    pub headphones: Option<HeadphonesView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -90,6 +94,13 @@ pub struct Mixer {
     last_output: Option<String>,
     /// The profile kept in place after an output switch.
     keeping: Option<profile::Keeping>,
+    /// The user's own headphones, the one in use per output, and the
+    /// correction the card's equalizer holds now.
+    headphones: Store<Headphone>,
+    in_use: Store<InUse>,
+    in_card: Store<InCard>,
+    /// The output item seen by the last `follow_gain`.
+    gain_output: Option<i64>,
 }
 
 /// An equalizer preset for the current output, in dB.
@@ -158,6 +169,10 @@ impl Mixer {
             outputs: Store::default(),
             last_output: None,
             keeping: None,
+            headphones: Store::default(),
+            in_use: Store::default(),
+            in_card: Store::default(),
+            gain_output: None,
         }
     }
 
@@ -167,6 +182,9 @@ impl Mixer {
         self.own = Store::load(folder.join("equalizer-presets.json"));
         self.profiles = Store::load(folder.join("profiles.json"));
         self.outputs = Store::load(folder.join("output-profiles.json"));
+        self.headphones = Store::load(folder.join("headphones.json"));
+        self.in_use = Store::load(folder.join("headphones-in-use.json"));
+        self.in_card = Store::load(folder.join("correction-in-card.json"));
         self
     }
 
@@ -185,7 +203,8 @@ impl Mixer {
                         // show what is there instead of failing.
                         let key = ControlKey::mixer(feature.control);
                         let position = controls.iter().position(|c| c.key == key)?;
-                        let control = feature.present(controls.swap_remove(position));
+                        let mut control = feature.present(controls.swap_remove(position));
+                        self.take_out_correction(feature.id, &mut control);
                         Some(FeatureView {
                             id: feature.id.into(),
                             label: feature.label.into(),
@@ -225,6 +244,7 @@ impl Mixer {
             .and_then(|equalizer| self.equalizer_view(&equalizer, &sections));
 
         let profiles = self.profiles_view(&sections);
+        let headphones = self.headphones_view();
 
         let hidden = self.catalog.map_or(&[][..], |catalog| catalog.hidden);
         controls.retain(|control| !hidden.contains(&control.key.name.as_str()));
@@ -236,6 +256,7 @@ impl Mixer {
             sections,
             equalizer,
             profiles,
+            headphones,
         })
     }
 
@@ -253,10 +274,15 @@ impl Mixer {
             return self.card.write(&key, &values);
         };
         let choice = values.first().copied();
-        let written = match catalog.feature(id) {
+        let mut written = match catalog.feature(id) {
             Some(feature) => feature.driver_values(values),
             None => values,
         };
+        // The equalizer preamp also holds a headphone's correction.
+        if self.equalizer_slot(id).is_some() {
+            self.put_in_correction(id, &control, &mut written);
+            written = self.card.control(&key)?.sanitize(&written)?;
+        }
         match self.card.write(&key, &written) {
             Ok(()) => self.write_linked(catalog, id, choice).map(|_| ()),
             // A driver may refuse a value that does not fit a linked control
@@ -357,6 +383,7 @@ impl Mixer {
         let mut control = self.card.control(&key)?;
         if let Some(feature) = self.catalog.and_then(|catalog| catalog.feature(id)) {
             control = feature.present(control);
+            self.take_out_correction(id, &mut control);
         }
         Ok((key, control))
     }
@@ -375,24 +402,33 @@ impl Mixer {
             .zip(&preset.bands)
             .map(|(id, db)| {
                 let (_, control) = self.presented(id)?;
-                Ok(position(
+                let mut value = [position(
                     &control.kind,
                     control.scale.as_ref(),
                     equalizer.zero,
                     *db,
-                ))
+                )];
+                self.put_in_correction(id, &control, &mut value);
+                Ok(value[0])
             })
             .collect::<Result<Vec<_>>>()?;
         if let (Some(id), Some(db)) = (equalizer.preamp, preset.preamp) {
             let (key, control) = self.presented(id)?;
-            let target = position(&control.kind, control.scale.as_ref(), equalizer.zero, db);
+            let mut target = [position(
+                &control.kind,
+                control.scale.as_ref(),
+                equalizer.zero,
+                db,
+            )];
             // Raising it can be loud, so only the user does that, when asked.
             if control
                 .values
                 .first()
-                .is_some_and(|current| target <= *current)
+                .is_some_and(|current| target[0] <= *current)
             {
-                self.card.write(&key, &control.sanitize(&[target])?)?;
+                self.put_in_correction(id, &control, &mut target);
+                self.card
+                    .write(&key, &self.card.control(&key)?.sanitize(&target)?)?;
             }
         }
         self.write_equalizer(&equalizer, &values)
@@ -542,8 +578,12 @@ impl Mixer {
     }
 
     fn set_band(&self, equalizer: &Equalizer, band: usize, values: &[i64]) -> Result<()> {
-        let key = self.key(equalizer.bands[band])?;
-        let target = self.card.control(&key)?.sanitize(values)?;
+        let id = equalizer.bands[band];
+        let (key, shown) = self.presented(id)?;
+        // What the user set, then with a headphone's correction.
+        let mut target = shown.sanitize(values)?;
+        self.put_in_correction(id, &shown, &mut target);
+        let target = self.card.control(&key)?.sanitize(&target)?;
         let driver_preset_active = match equalizer.driver_preset {
             Some((control, neutral)) => {
                 self.card.control(&ControlKey::mixer(control))?.values != [neutral]

@@ -5,6 +5,7 @@
 //! - [`mixer`] joins the two into what a UI shows and changes.
 
 pub mod catalog;
+pub mod headphones;
 pub mod mixer;
 pub mod model;
 pub mod platform;
