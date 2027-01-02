@@ -9,9 +9,9 @@
 
 use serde::Serialize;
 
-use super::Mixer;
+use super::{decibels, position, Mixer};
 use crate::headphones::{gain_for, Correction, Headphone, InCard, InUse};
-use crate::model::{Error, Kind, RawControl, Result};
+use crate::model::{ControlKey, Error, Kind, RawControl, Result};
 use crate::store::clean_name;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -27,6 +27,23 @@ pub struct HeadphonesView {
     /// applies; empty when the card has no headphone gain.
     pub gains: Vec<String>,
     pub gain_limits: Vec<f64>,
+    /// The card's voltage at full scale and full volume per gain item; with
+    /// a headphone's sensitivity it gives the volume limit. Empty: unknown.
+    pub volts: Vec<f64>,
+    /// The volume limit of the headphone in use, while it plays.
+    pub limit: Option<Limit>,
+}
+
+/// The volume limit of the headphone in use, at the current gain.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Limit {
+    pub headphone: String,
+    /// The loudest peak at full volume, in dB SPL.
+    pub peak: f64,
+    /// The highest peak allowed, in dB SPL.
+    pub limit: f64,
+    /// The highest volume level allowed, in dB (0 = full volume).
+    pub cap: f64,
 }
 
 /// Steps of a band control for `db`: on its dB scale, else one per dB.
@@ -107,21 +124,40 @@ impl Mixer {
         }
     }
 
+    /// On an output where the driver stores the preamp but ignores it: the
+    /// user's preamp as a shift of every band.
+    fn preamp_shift(&self) -> Option<Correction> {
+        let equalizer = self.equalizer()?;
+        let id = equalizer.preamp?;
+        let (_, output) = self.presented(self.catalog?.output?).ok()?;
+        if !equalizer.preamp_ignored_on.contains(output.values.first()?) {
+            return None;
+        }
+        let (_, control) = self.presented(id).ok()?;
+        let value = *control.values.first()?;
+        let db = decibels(&control.kind, control.scale.as_ref(), equalizer.zero, value);
+        let db = (db * 10.0).round() / 10.0;
+        (db != 0.0).then(|| Correction {
+            preamp: 0.0,
+            bands: vec![db; equalizer.bands.len()],
+        })
+    }
+
     /// The correction the card should have now: the one of the headphone in
-    /// use, while the card plays on the headphones output.
+    /// use while the card plays on the headphones output, or the preamp as
+    /// a shift of the bands where the driver ignores the preamp.
     fn wanted_correction(&self) -> Correction {
-        let wanted = || {
-            let (item, output) = self.headphone_output()?;
-            let (_, control) = self.presented(self.catalog?.output?).ok()?;
-            if control.values.first() != Some(&item) {
-                return None;
-            }
-            let name = &self.in_use.get(&output)?.headphone;
-            let headphone = self.headphones.get(name)?;
-            let bands = self.equalizer()?.bands.len();
-            (headphone.bands.len() == bands).then(|| headphone.correction())
-        };
-        wanted().unwrap_or_default()
+        self.headphone_correction()
+            .or_else(|| self.preamp_shift())
+            .unwrap_or_default()
+    }
+
+    fn headphone_correction(&self) -> Option<Correction> {
+        let output = self.on_headphones()?;
+        let name = &self.in_use.get(&output)?.headphone;
+        let headphone = self.headphones.get(name)?;
+        let bands = self.equalizer()?.bands.len();
+        (headphone.bands.len() == bands).then(|| headphone.correction())
     }
 
     /// Call regularly and after every change to the headphones: puts the
@@ -186,7 +222,8 @@ impl Mixer {
             }
         }
         self.headphones.put(headphone)?;
-        self.keep_correction().map(|_| ())
+        self.keep_correction()?;
+        self.keep_limit().map(|_| ())
     }
 
     fn using(&self, headphone: &str) -> Vec<String> {
@@ -227,6 +264,7 @@ impl Mixer {
             None => {}
         }
         self.keep_correction()?;
+        self.keep_limit()?;
         match name {
             Some(name) => self.fit_gain(item, name, raise),
             None => Ok(None),
@@ -284,6 +322,74 @@ impl Mixer {
         Some((name, raise))
     }
 
+    /// Whether the card plays on the headphones output now, and the name of
+    /// that output.
+    fn on_headphones(&self) -> Option<String> {
+        let (item, output) = self.headphone_output()?;
+        let (_, control) = self.presented(self.catalog?.output?).ok()?;
+        (control.values.first() == Some(&item)).then_some(output)
+    }
+
+    /// The volume limit of the headphone in use while it plays, at gain item
+    /// `gain` (`None`: the current one).
+    pub(super) fn limit(&self, gain: Option<i64>) -> Option<Limit> {
+        let support = self.catalog?.headphones?;
+        let (_, volts) = support.limit?;
+        let output = self.on_headphones()?;
+        let name = self.in_use.get(&output)?.headphone.clone();
+        let headphone = self.headphones.get(&name)?;
+        let gain = match (gain, support.gain) {
+            (Some(gain), _) => gain,
+            (None, Some((id, _))) => *self.presented(id).ok()?.1.values.first()?,
+            (None, None) => 0,
+        };
+        // A gain nobody measured counts as the loudest one.
+        let loudest = volts.iter().copied().fold(0.0, f64::max);
+        let volts = usize::try_from(gain)
+            .ok()
+            .and_then(|gain| volts.get(gain).copied())
+            .unwrap_or(loudest);
+        let peak = headphone.peak_at(volts)?;
+        Some(Limit {
+            headphone: name,
+            peak: (peak * 10.0).round() / 10.0,
+            limit: headphone.limit,
+            cap: (headphone.limit - peak).min(0.0),
+        })
+    }
+
+    /// Call regularly and after every change: lowers the output volume to
+    /// the limit of the headphone in use, at gain item `gain` (`None`: the
+    /// current one). Returns the limit when it lowered the volume.
+    pub(super) fn keep_limit_at(&self, gain: Option<i64>) -> Result<Option<Limit>> {
+        let Some(limit) = self.limit(gain) else {
+            return Ok(None);
+        };
+        let Some((level, _)) = self.catalog.and_then(|c| c.headphones?.limit) else {
+            return Ok(None);
+        };
+        let key = ControlKey::mixer(level);
+        let control = self.card.control(&key)?;
+        let (Kind::Range { min, .. }, Some(value)) = (&control.kind, control.values.first()) else {
+            return Ok(None);
+        };
+        let scale = control.scale.as_ref();
+        if decibels(&control.kind, scale, 0, *value) <= limit.cap + 0.005 {
+            return Ok(None);
+        }
+        let mut target = position(&control.kind, scale, 0, limit.cap);
+        if decibels(&control.kind, scale, 0, target) > limit.cap {
+            target = (target - 1).max(*min);
+        }
+        self.card.write(&key, &control.sanitize(&[target])?)?;
+        Ok(Some(limit))
+    }
+
+    /// See [`Mixer::keep_limit_at`], at the current gain.
+    pub fn keep_limit(&self) -> Result<Option<Limit>> {
+        self.keep_limit_at(None)
+    }
+
     pub(super) fn headphones_view(&self) -> Option<HeadphonesView> {
         let catalog = self.catalog?;
         let support = catalog.headphones?;
@@ -313,6 +419,11 @@ impl Mixer {
             output,
             gains,
             gain_limits,
+            volts: support
+                .limit
+                .map(|(_, volts)| volts.to_vec())
+                .unwrap_or_default(),
+            limit: self.limit(None),
         })
     }
 }

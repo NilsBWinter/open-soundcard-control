@@ -223,6 +223,8 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 | 4a | Parity: speaker setup, headphone model, headphone load (`HPLoadSelect`) | 4a-1 built, user test pending; 4a-2 (choosing Creative's headphone model, type-5 `Active Preset`) parked |
 | 4b | Own headphones: correction curve (separate from the EQ), settings from the specifications | 4b-1 (by hand, gain from impedance) tested on Windows; 4b-2 AutoEQ import with online search tested on Windows |
 | 4c | Own speaker setups: distances -> delays, levels, polarity; named, usable in profiles | open |
+| 4d | Volume limit per headphone from sensitivity and the measured output voltage; volume per output; preamp shift where the driver ignores it | tested on Windows (`feature/volume-limit`) |
+| 4e | External amplifiers: headphone amp on the line out (gain in dB; limit assumes its knob fully up), power amp for passive speakers (gain/power, speaker dB at 1 W/1 m, distance from 4c -> SPL at the seat, clipping warning); needs the line-out voltage measured | open, after 4c |
 | 5 | Remaining parity: tray and hotkeys, RGB, direct mode; Linux: Scout Mode, encoder, calibration | open (Windows has Scout Mode, encoders and speaker calibration since v0.3.0) |
 | 6 | More Creative cards, then other manufacturers | open |
 
@@ -318,3 +320,42 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 - 2027-01-02: Volume limit per headphone: the user may measure the card's output voltage per gain later with a
   multimeter (AC range, 60 Hz sine at -10/-20 dBFS, effects off, volume 100 %, no headphones, tip to sleeve;
   optionally under a resistor load). Then max SPL = sensitivity (dB/V) + 20 log10(Vrms) gives the default limit.
+- 2027-01-02: Measured (AE-5 Plus, Windows, headphone jack unloaded, 100 % volume, effects off, RTO 3800G on the
+  2 V AC range, 60 Hz): full scale (0 dBFS) ≈ Low 2.0 V, Normal 3.2 V (0.315 V at -20, 1.037 V at -10 dBFS:
+  linear), High 5.4 V RMS. Steps Low→Normal +4 dB, Normal→High +4.5 dB. The meter's 200 mV AC range read far too
+  low (80 mV): use 2 V or above. Windows volume on High at -20 dBFS: 100 % 0.541 V, 50 % 0.149 V (-11.2 dB),
+  25 % 0.034 V (-24 dB, near the meter's resolution). A volume limit should use the endpoint's dB value
+  (IAudioEndpointVolume::GetMasterVolumeLevel) and can be checked against these readings.
+- 2027-01-02: Windows reports the output volume as -90..0 dB: 50 % = -10.5 dB, 25 % = -20.95 dB, i.e. 0.7 and
+  3 dB above the measured attenuation, so a limit on Windows' dB errs towards quieter. Exposed as raw control
+  `render:level` (hundredths of a dB, scale dB, writable; hidden in the AE-5 Plus catalog).
+- 2027-01-02: Volume limit (user, `feature/volume-limit`): per headphone a sensitivity (dB/mW, converted with the
+  impedance, or dB/V) and a peak limit in dB SPL, default 100 (music averages 15–20 dB below). Peak at full
+  volume = dB/V + 20 log10(V of the current gain), V from `Headphones::limit` in the catalog (AE-5 Plus:
+  2.04/3.28/5.41 V, measured). While the headphone is in use on the headphones output the app keeps
+  `render:level` at or below limit − peak: after every `set`, before a higher gain is written, on use/save of a
+  headphone, and each second in the watcher (event `volume-limited`, shown as a notice). A raise above the cap
+  springs back; raises elsewhere last up to a second. No limit without a sensitivity or on Linux.
+- 2027-01-02: Volume per output (user, part of 4d): Windows has one volume for both outputs, so after the
+  headphone limit the speakers came back at ~24 %. `Mixer::follow_volume` (watcher each second, and after every
+  `set_feature`) remembers the dB volume per output (`output-volumes.json`) and puts it back after a switch,
+  capped by the headphone limit. This raise needs no question: it returns to a level the user set.
+- 2027-01-02: Test profiles from step 3 ("Speaker": bands +15..+22 dB, Smart Volume mode 1; "Headphones": bands
+  -14..-16 dB) made the speakers very quiet; the user re-saves them. A "speakers quiet" report: check the
+  profile per output first.
+- 2027-01-02: AE-5 Plus driver quirk (heard by the user): on the speakers output the GraphicEQ preamp
+  (268435472.1) is stored but not applied, with this app and with Sound Blaster Command's own slider; on the
+  headphones it works. Bands and volume work on both. `Equalizer::preamp_ignored_on` lists such outputs; there
+  `wanted_correction` shifts every band by the user's preamp (same InCard mechanism as a headphone correction, so
+  the page shows the user's values). `App::change` runs `keep_correction` and `follow_volume` after every
+  command. Band + shift is clamped at ±24 dB.
+- 2027-01-02: The driver refuses the side speakers' levels (`level.side_*`, 0x80004005) with Stereo or 5.1.
+  `Catalog::feature_applies` (features, choice, items) marks a speaker's level, delay, polarity and "small"
+  switch as applying only with the configurations that have that speaker (center 5.1; subwoofer 2.1/4.1/5.1;
+  rear 4.0/4.1/5.1; sides never on the AE-5 Plus). `FeatureView::applies` greys the row out (inert) in the UI;
+  profiles skip such features. An unknown item (-1) counts as applying.
+- 2027-01-02: 4d tested by the user: limit (DT 770 PRO 32 Ω, 96 dB/mW, limit 100 dB -> cap -21.3 dB at Normal),
+  volume per output, preamp shift on speakers. The user's speakers are passive: on the line out they stay quiet,
+  so speaker tests wait for a power amplifier (never the headphone jack: made for >= 16 Ω).
+- 2027-01-02: Step 4e (user): external amplifiers, after 4c. An amp's own volume knob is invisible to the app, so
+  a limit through a headphone amp must assume the knob fully up.

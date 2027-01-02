@@ -384,6 +384,34 @@ impl Session {
                 writable: true,
                 scale: None,
             });
+            // The same volume in dB, as the driver reports it: the volume
+            // limit works in dB, because the percent scale is not linear.
+            let mut range = (0.0f32, 0.0f32, 0.0f32);
+            // SAFETY: as above.
+            let level = unsafe {
+                volume
+                    .GetVolumeRange(&mut range.0, &mut range.1, &mut range.2)
+                    .and_then(|()| volume.GetMasterVolumeLevel())
+            };
+            if let (Ok(db), true) = (level, range.1 > range.0) {
+                let hundredths = |db: f32| (f64::from(db) * 100.0).round() as i64;
+                controls.push(RawControl {
+                    key: volume_key(&prefix, "level"),
+                    label: format!("Windows volume: {name} level"),
+                    kind: Kind::Range {
+                        min: hundredths(range.0),
+                        max: hundredths(range.1),
+                        step: 1,
+                    },
+                    values: vec![hundredths(db)],
+                    writable: true,
+                    scale: Some(Scale {
+                        low: f64::from(range.0),
+                        high: f64::from(range.1),
+                        unit: "dB".into(),
+                    }),
+                });
+            }
             controls.push(RawControl {
                 key: volume_key(&prefix, "on"),
                 label: format!("Windows volume: {name} on"),
@@ -411,6 +439,7 @@ impl Session {
                     value.clamp(0, 100) as f32 / 100.0,
                     std::ptr::null(),
                 ),
+                "level" => volume.SetMasterVolumeLevel(value as f32 / 100.0, std::ptr::null()),
                 "on" => volume.SetMute(value == 0, std::ptr::null()),
                 _ => return Err(missing(key)),
             }

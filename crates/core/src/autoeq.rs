@@ -129,6 +129,7 @@ pub fn headphone(name: &str, text: &str) -> Result<crate::headphones::Headphone>
         impedance: None,
         preamp,
         bands,
+        ..Default::default()
     }
     .tidy())
 }

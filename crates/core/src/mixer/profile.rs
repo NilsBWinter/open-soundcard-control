@@ -158,7 +158,9 @@ impl Mixer {
             let Ok((_, control)) = self.presented(feature.id) else {
                 continue;
             };
-            if !control.writable {
+            // Not writable, or nothing to do in this speaker setup (the
+            // driver refuses a side speaker's level with five speakers).
+            if !control.writable || !self.applies(feature.id) {
                 continue;
             }
             let target = target(&control, saved);

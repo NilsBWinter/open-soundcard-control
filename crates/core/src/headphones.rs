@@ -23,6 +23,51 @@ pub struct Headphone {
     pub preamp: f64,
     /// Correction per band in dB, lowest frequency first.
     pub bands: Vec<f64>,
+    /// From the specifications, in [`Headphone::unit`]: the loudness at
+    /// 1 mW or at 1 V.
+    #[serde(default)]
+    pub sensitivity: Option<f64>,
+    #[serde(default)]
+    pub unit: Sensitivity,
+    /// The highest peak level allowed, in dB SPL. Applies when the
+    /// sensitivity is known.
+    #[serde(default = "default_limit")]
+    pub limit: f64,
+}
+
+/// How a sensitivity is given.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sensitivity {
+    /// dB SPL at 1 mW.
+    #[default]
+    DbPerMw,
+    /// dB SPL at 1 V.
+    DbPerV,
+}
+
+/// The peak level allowed unless the user chooses another: music then
+/// averages some 15–20 dB below, around the usual safe-listening advice.
+pub const DEFAULT_LIMIT: f64 = 100.0;
+/// The range a limit may be set in, dB SPL.
+pub const LIMITS: (f64, f64) = (60.0, 130.0);
+
+fn default_limit() -> f64 {
+    DEFAULT_LIMIT
+}
+
+impl Default for Headphone {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            impedance: None,
+            preamp: 0.0,
+            bands: Vec::new(),
+            sensitivity: None,
+            unit: Sensitivity::default(),
+            limit: DEFAULT_LIMIT,
+        }
+    }
 }
 
 impl Named for Headphone {
@@ -46,7 +91,31 @@ impl Headphone {
             .impedance
             .filter(|ohms| ohms.is_finite() && *ohms > 0.0)
             .map(|ohms| ohms.clamp(1.0, 2000.0).round());
+        self.sensitivity = self
+            .sensitivity
+            .filter(|db| db.is_finite() && *db > 0.0)
+            .map(|db| (db.clamp(60.0, 150.0) * 10.0).round() / 10.0);
+        self.limit = if self.limit.is_finite() {
+            self.limit.clamp(LIMITS.0, LIMITS.1).round()
+        } else {
+            DEFAULT_LIMIT
+        };
         self
+    }
+
+    /// The loudness at 1 V, in dB SPL; dB/mW needs the impedance.
+    pub fn db_at_one_volt(&self) -> Option<f64> {
+        let sensitivity = self.sensitivity?;
+        match self.unit {
+            Sensitivity::DbPerV => Some(sensitivity),
+            // 1 V into Z ohms is 1000 / Z mW.
+            Sensitivity::DbPerMw => Some(sensitivity + 10.0 * (1000.0 / self.impedance?).log10()),
+        }
+    }
+
+    /// The loudest peak at `volts` (RMS at full scale), in dB SPL.
+    pub fn peak_at(&self, volts: f64) -> Option<f64> {
+        Some(self.db_at_one_volt()? + 20.0 * volts.log10())
     }
 
     pub fn correction(&self) -> Correction {
@@ -133,8 +202,13 @@ mod tests {
             impedance: Some(300.4),
             preamp: -30.0,
             bands: vec![1.26, 40.0, -0.04],
+            sensitivity: Some(-3.0),
+            unit: Sensitivity::DbPerV,
+            limit: 200.0,
         }
         .tidy();
+        assert_eq!(headphone.sensitivity, None);
+        assert_eq!(headphone.limit, LIMITS.1);
         assert_eq!(headphone.impedance, Some(300.0));
         assert_eq!(headphone.preamp, -MAX_PREAMP);
         assert_eq!(headphone.bands, [1.3, MAX_BAND, 0.0]);
@@ -143,6 +217,30 @@ mod tests {
             ..headphone
         };
         assert_eq!(unknown.tidy().impedance, None);
+    }
+
+    #[test]
+    fn sensitivity_gives_the_loudest_peak() {
+        // 97 dB/mW at 300 ohms is 102.2 dB/V; 5.41 V adds 14.7 dB.
+        let mut headphone = Headphone {
+            name: "HD 600".into(),
+            impedance: Some(300.0),
+            preamp: 0.0,
+            bands: vec![],
+            sensitivity: Some(97.0),
+            unit: Sensitivity::DbPerMw,
+            limit: DEFAULT_LIMIT,
+        };
+        let near = |a: Option<f64>, b: f64| assert!((a.unwrap() - b).abs() < 0.05, "{a:?}");
+        near(headphone.db_at_one_volt(), 102.2);
+        near(headphone.peak_at(5.41), 116.9);
+        headphone.impedance = None;
+        assert_eq!(headphone.db_at_one_volt(), None);
+        headphone.unit = Sensitivity::DbPerV;
+        near(headphone.peak_at(1.0), 97.0);
+        // Files from before the limit get the default one.
+        let old: Headphone = serde_json::from_str(r#"{"name":"a","bands":[]}"#).unwrap();
+        assert_eq!((old.sensitivity, old.limit), (None, DEFAULT_LIMIT));
     }
 
     #[test]

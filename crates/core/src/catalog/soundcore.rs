@@ -7,8 +7,8 @@
 //! whose meaning is still unknown stay under "Advanced".
 
 use super::{
-    careful, choice, feature, mapped, percent, with_unit, Catalog, Equalizer, Feature, Group,
-    GroupPresets, Headphones, Linked, SbCommandPresets, Section, Unit,
+    careful, choice, feature, mapped, percent, with_unit, Applies, Catalog, Equalizer, Feature,
+    Group, GroupPresets, Headphones, Linked, SbCommandPresets, Section, Unit,
 };
 use crate::model::CardInfo;
 
@@ -382,6 +382,10 @@ static AE5_PLUS: Catalog = Catalog {
             "eq.band7", "eq.band8", "eq.band9",
         ],
         preamp: Some("eq.preamp"),
+        // Heard 2027-01-02: on the speakers output neither this app nor Sound
+        // Blaster Command changes the loudness with the preamp; on the
+        // headphones it works.
+        preamp_ignored_on: &[1],
         // "Active Preset" (268435472.258) exists, but what its numbers mean
         // and whether it overrides the bands is not known yet.
         driver_preset: None,
@@ -407,7 +411,8 @@ static AE5_PLUS: Catalog = Catalog {
         ("mic_volume", "voice.on"),
         ("voicefx", "voice.on"),
     ],
-    hidden: &[],
+    // The volume in dB is the volume slider again, for the volume limit.
+    hidden: &["render:level"],
     // The speakers and headphones that are connected are no matter of taste,
     // and the headphone gain sets the loudness.
     outside_profiles: &[
@@ -436,10 +441,56 @@ static AE5_PLUS: Catalog = Catalog {
     // The driver keeps one speaker setup per output and throws away changes
     // made while the headphones play (2027-01-02).
     applies_with: &[("setup", "output.select", 1)],
+    // A speaker's settings only with the configurations that have it
+    // (Stereo, 2.1, 4.0, 4.1, 5.1). None has side speakers: the driver
+    // refuses their levels (seen 2027-01-02).
+    feature_applies: &[
+        Applies {
+            features: &["level.center", "delay.center", "invert.center", "speakers.center_small"],
+            choice: "speakers.layout",
+            items: &[4],
+        },
+        Applies {
+            features: &["level.subwoofer", "delay.subwoofer", "invert.subwoofer", "subwoofer.boost"],
+            choice: "speakers.layout",
+            items: &[1, 3, 4],
+        },
+        Applies {
+            features: &[
+                "level.rear_left",
+                "level.rear_right",
+                "delay.rear_left",
+                "delay.rear_right",
+                "invert.rear_left",
+                "invert.rear_right",
+                "speakers.rear_small",
+            ],
+            choice: "speakers.layout",
+            items: &[2, 3, 4],
+        },
+        Applies {
+            features: &[
+                "level.side_left",
+                "level.side_right",
+                "delay.side_left",
+                "delay.side_right",
+                "invert.side_left",
+                "invert.side_right",
+                "speakers.side_small",
+            ],
+            choice: "speakers.layout",
+            items: &[],
+        },
+    ],
     // Low 16–31, Normal 32–149, High 150–600 ohms.
     headphones: Some(Headphones {
         output: 0,
         gain: Some(("headphone.gain", &[32.0, 150.0])),
+        // Measured 2027-01-02 on the headphone jack with a 60 Hz sine, no
+        // load: Low 2.04 V, Normal 3.15–3.28 V, High 5.41 V. Windows' dB
+        // level was 0.7–3 dB above the measured one at 50 % and 25 %, so a
+        // limit on it errs towards quieter.
+        limit: Some(("render:level", &[2.04, 3.28, 5.41])),
     }),
     // What Sound Blaster Command writes along with the configuration
     // (watched 2027-01-01); the driver does not do it by itself (2027-01-02).
@@ -529,6 +580,15 @@ mod tests {
                 usize::try_from(*item).is_ok_and(|item| item < choices.len()),
                 "{group}"
             );
+        }
+        for applies in AE5_PLUS.feature_applies {
+            let choices = AE5_PLUS.feature(applies.choice).unwrap().choices;
+            for item in applies.items {
+                assert!(usize::try_from(*item).is_ok_and(|item| item < choices.len()));
+            }
+            for id in applies.features {
+                assert!(AE5_PLUS.feature(id).is_some(), "{id}");
+            }
         }
         for linked in AE5_PLUS.linked {
             let feature = AE5_PLUS.feature(linked.feature).unwrap();
