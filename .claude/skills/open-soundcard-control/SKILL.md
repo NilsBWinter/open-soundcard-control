@@ -221,7 +221,7 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
 | 3c | Switch profiles automatically with the output (`follow_output`, `examples/follow.rs`) | v0.4.0; with SB Command running since v0.4.1, tested |
 | 4 | User-defined speaker and headphone parameters | scope agreed (4a, 4b, 4c); 4a in progress (`feature/speaker-headphone`) |
 | 4a | Parity: speaker setup, headphone model, headphone load (`HPLoadSelect`) | 4a-1 built, user test pending; 4a-2 (choosing Creative's headphone model, type-5 `Active Preset`) parked |
-| 4b | Own headphones: correction curve (separate from the EQ), settings from the specifications | 4b-1 (by hand, gain from impedance) tested on Windows; 4b-2 AutoEQ import with online search |
+| 4b | Own headphones: correction curve (separate from the EQ), settings from the specifications | 4b-1 (by hand, gain from impedance) tested on Windows; 4b-2 AutoEQ import with online search tested on Windows |
 | 4c | Own speaker setups: distances -> delays, levels, polarity; named, usable in profiles | open |
 | 5 | Remaining parity: tray and hotkeys, RGB, direct mode; Linux: Scout Mode, encoder, calibration | open (Windows has Scout Mode, encoders and speaker calibration since v0.3.0) |
 | 6 | More Creative cards, then other manufacturers | open |
@@ -309,3 +309,12 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
   gain and asked nothing, which surprised the user: now `follow_gain` (watcher, every second) sets the gain on each
   switch to the headphones output, lowering at once and asking before raising (event `headphone-gain`). Questions
   from events wait for each other (`askInTurn` in the page), since they share one dialog.
+- 2027-01-02: 4b-2 built: `autoeq.rs` (core) parses the list and 10-band files; the app fetches with `ureq`
+  (`native-tls`: Schannel on Windows, OpenSSL on Linux, so CI installs `libssl-dev`; ureq's default aws-lc needs
+  extra build tools for 32-bit). The list is cached in the app cache dir (`autoeq-index.md`) and fetched again after
+  7 days; offline the older copy is used. `fetch_autoeq` only fetches paths that are in the list. A curve opens in
+  the headphone editor for review (AutoEQ has no impedance); a headphone of the same name gets the new curve.
+  Also: import of a downloaded `FixedBandEQ.txt`.
+- 2027-01-02: Volume limit per headphone: the user may measure the card's output voltage per gain later with a
+  multimeter (AC range, 60 Hz sine at -10/-20 dBFS, effects off, volume 100 %, no headphones, tip to sleeve;
+  optionally under a resistor load). Then max SPL = sensitivity (dB/V) + 20 log10(Vrms) gives the default limit.

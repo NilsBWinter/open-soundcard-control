@@ -13,3 +13,6 @@ tauri-build = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 soundcard-core = { path = "../crates/core" }
 tauri = { version = "2", features = [] }
+# AutoEQ's headphone list and curves. The system's TLS (Schannel on Windows,
+# OpenSSL on Linux): the default backend needs extra build tools for 32-bit.
+ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }

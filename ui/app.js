@@ -530,10 +530,14 @@ function useHeadphone(name) {
   });
 }
 
-function editHeadphone(original) {
+/** Opens the editor for headphone `original` (null: a new one), filled with
+ *  `filled` if given, such as a curve from AutoEQ. */
+function editHeadphone(original, filled = null) {
   const { items, bands: labels } = snapshot.headphones;
-  const item = items.find((h) => h.name === original)
-    ?? { name: "", impedance: null, preamp: 0, bands: labels.map(() => 0) };
+  const saved = items.find((h) => h.name === original);
+  const item = filled
+    ? { ...filled, impedance: filled.impedance ?? saved?.impedance ?? null }
+    : saved ?? { name: "", impedance: null, preamp: 0, bands: labels.map(() => 0) };
   const number = (label, value) => {
     const input = el("input", {
       type: "number", min: "-12", max: "12", step: "0.1", value: String(value),
@@ -574,6 +578,67 @@ function editHeadphone(original) {
   }, { once: true });
 }
 
+/** A curve to review: a headphone of the same name gets it in place of its own. */
+function reviewCurve(headphone) {
+  const same = snapshot.headphones.items.some((h) => h.name === headphone.name);
+  editHeadphone(same ? headphone.name : null, headphone);
+}
+
+/** The search field for AutoEQ's measurements, with its results below. */
+function autoeqSearch() {
+  const status = el("p", { class: "help" },
+    "Finds a headphone among AutoEQ's measurements (needs an internet connection the first time).");
+  const results = el("ul", { class: "results" });
+  let timer = null;
+  let asked = 0;
+  const input = el("input", {
+    type: "search", placeholder: "Search AutoEQ, e.g. HD 600", "aria-label": "Search AutoEQ",
+    oninput: () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const query = input.value.trim();
+        const mine = ++asked;
+        if (query.length < 2) return results.replaceChildren();
+        try {
+          if (!results.children.length) status.textContent = "Searching…";
+          const found = await invoke("search_autoeq", { query });
+          if (mine !== asked) return;
+          status.textContent = found.length
+            ? "Choose a measurement to review its curve."
+            : "Nothing found. Try fewer or other words.";
+          results.replaceChildren(...found.map((entry) => el("li", {},
+            el("button", { class: "result", onclick: () => pick(entry) },
+              el("span", { class: "name" }, entry.name),
+              el("span", { class: "state" }, entry.source ? `by ${entry.source}` : "")))));
+        } catch (error) {
+          if (mine === asked) status.textContent = String(error);
+        }
+      }, 250);
+    },
+  });
+  const pick = async (entry) => {
+    try {
+      status.textContent = `Fetching the curve of ${entry.name}…`;
+      reviewCurve(await invoke("fetch_autoeq", { path: entry.path }));
+      status.textContent = `Curve by ${entry.source || "AutoEQ"}. AutoEQ has no impedance: add it from the headphone's specifications.`;
+    } catch (error) {
+      status.textContent = `Could not fetch the curve: ${error}`;
+    }
+  };
+  return el("div", { class: "autoeq" }, input, status, results);
+}
+
+async function importCurve(file) {
+  // A 10-band file is a few hundred bytes.
+  if (file.size > 100_000) return showError(`Cannot import: “${file.name}” is not an AutoEQ 10-band file.`);
+  const name = file.name.replace(/\.txt$/i, "").replace(/\s*FixedBandEQ$/i, "");
+  try {
+    reviewCurve(await invoke("read_autoeq_file", { name, text: await file.text() }));
+  } catch (error) {
+    showError(String(error));
+  }
+}
+
 async function deleteHeadphone(name) {
   if (await confirm(`Delete “${name}”?`, "Its correction leaves the equalizer.", "Delete")) {
     queue("headphone", () => invoke("delete_headphone", { name }));
@@ -582,6 +647,14 @@ async function deleteHeadphone(name) {
 
 function headphonesPage() {
   const { items, output } = snapshot.headphones;
+  const picker = el("input", {
+    type: "file", accept: ".txt,text/plain", hidden: true,
+    onchange: () => {
+      const [file] = picker.files;
+      picker.value = "";
+      if (file) importCurve(file);
+    },
+  });
   const select = el("select", {
     "aria-label": "Headphone in use",
     onchange: () => useHeadphone(select.value || null),
@@ -612,7 +685,12 @@ function headphonesPage() {
         ? el("ul", { class: "profiles" }, ...rows)
         : el("p", { class: "empty" }, "No headphones yet."),
       el("div", { class: "preset-actions" },
-        el("button", { class: "link", onclick: () => editHeadphone(null) }, "Add a headphone…"))));
+        el("button", { class: "link", onclick: () => editHeadphone(null) }, "Add a headphone…"),
+        el("button", { class: "link", onclick: () => picker.click() }, "Import an AutoEQ 10-band file…"),
+        picker)),
+    el("section", { class: "group wide" },
+      el("header", {}, el("h2", {}, "From AutoEQ")),
+      autoeqSearch()));
 }
 
 function render() {
