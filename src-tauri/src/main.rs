@@ -40,6 +40,13 @@ impl App {
         let mut current = self.current();
         let open = current.as_mut().ok_or("no sound card is open")?;
         change(&mut open.mixer).map_err(|error| error.to_string())?;
+        // After a change of the output or the preamp the card's equalizer
+        // may need another correction, and a new output its own volume.
+        let mixer = &mut open.mixer;
+        mixer
+            .keep_correction()
+            .and_then(|_| mixer.follow_volume())
+            .map_err(|error| error.to_string())?;
         open.shown = open.mixer.snapshot().map_err(|error| error.to_string())?;
         Ok(open.shown.clone())
     }
@@ -69,7 +76,15 @@ fn open_card(handle: AppHandle, app: State<App>, id: &str) -> Result<Snapshot, S
 
 #[tauri::command(async)]
 fn set_feature(app: State<App>, id: &str, values: Vec<i64>) -> Result<Snapshot, String> {
-    app.change(|mixer| mixer.set(id, &values))
+    let started = std::time::Instant::now();
+    eprintln!("set {id} {values:?}");
+    let result = app.change(|mixer| mixer.set(id, &values));
+    eprintln!(
+        "set {id}: {} after {:?}",
+        result.as_ref().map_or_else(|e| e.as_str(), |_| "ok"),
+        started.elapsed()
+    );
+    result
 }
 
 #[tauri::command(async)]
@@ -396,9 +411,22 @@ fn watch(app: &AppHandle) {
                 Err(error) => app.emit("profile-failed", format!("{name}: {error}")),
             };
         }
+        // Each output has its own volume, also after a switch from elsewhere.
+        if let Err(error) = open.mixer.follow_volume() {
+            eprintln!("volume per output: {error}");
+        }
         // The headphone in use may need a higher gain than the card has.
         if let Some((name, gain)) = open.mixer.follow_gain() {
             let _ = app.emit("headphone-gain", HeadphoneGain { name, gain });
+        }
+        // The volume may have been raised elsewhere (keys, Windows mixer).
+        match open.mixer.keep_limit() {
+            Ok(Some(limit)) => {
+                eprintln!("volume limited: {limit:?}");
+                let _ = app.emit("volume-limited", limit);
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("volume limit: {error}"),
         }
         if !visible {
             continue;

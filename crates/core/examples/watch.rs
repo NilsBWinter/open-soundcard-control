@@ -29,8 +29,13 @@ fn main() -> soundcard_core::Result<()> {
     let started = Instant::now();
     let mut last: HashMap<String, Vec<i64>> = HashMap::new();
     for control in card.controls()? {
+        let scale = control
+            .scale
+            .as_ref()
+            .map(|s| format!(", {}..{} {}", s.low, s.high, s.unit))
+            .unwrap_or_default();
         println!(
-            "  {} = {:?}  ({})",
+            "  {} = {:?}  ({}{scale})",
             control.key.name, control.values, control.label
         );
         last.insert(control.key.name, control.values);

@@ -13,7 +13,8 @@ use crate::user_presets::UserPreset;
 
 mod headphones;
 mod profile;
-pub use headphones::HeadphonesView;
+mod volume;
+pub use headphones::{HeadphonesView, Limit};
 pub use profile::{Applied, OutputView, ProfilesView};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -101,6 +102,9 @@ pub struct Mixer {
     in_card: Store<InCard>,
     /// The output item seen by the last `follow_gain`.
     gain_output: Option<i64>,
+    /// The volume each output had last, and what `follow_volume` saw.
+    volumes: Store<volume::OutputVolume>,
+    seen: Option<volume::Seen>,
 }
 
 /// An equalizer preset for the current output, in dB.
@@ -173,6 +177,8 @@ impl Mixer {
             in_use: Store::default(),
             in_card: Store::default(),
             gain_output: None,
+            volumes: Store::default(),
+            seen: None,
         }
     }
 
@@ -185,6 +191,7 @@ impl Mixer {
         self.headphones = Store::load(folder.join("headphones.json"));
         self.in_use = Store::load(folder.join("headphones-in-use.json"));
         self.in_card = Store::load(folder.join("correction-in-card.json"));
+        self.volumes = Store::load(folder.join("output-volumes.json"));
         self
     }
 
@@ -260,8 +267,22 @@ impl Mixer {
         })
     }
 
-    /// Changes one feature. One value applies to all channels.
+    /// Changes one feature. One value applies to all channels. Afterwards
+    /// the volume is kept within the limit of the headphone in use.
     pub fn set(&self, id: &str, values: &[i64]) -> Result<()> {
+        // A higher headphone gain: the volume goes down first.
+        let gain = self
+            .catalog
+            .and_then(|c| c.headphones?.gain)
+            .map(|(g, _)| g);
+        if gain == Some(id) {
+            self.keep_limit_at(values.first().copied())?;
+        }
+        self.set_only(id, values)?;
+        self.keep_limit().map(|_| ())
+    }
+
+    fn set_only(&self, id: &str, values: &[i64]) -> Result<()> {
         if let Some(equalizer) = self.equalizer() {
             if let Some(band) = equalizer.bands.iter().position(|b| *b == id) {
                 return self.set_band(&equalizer, band, values);

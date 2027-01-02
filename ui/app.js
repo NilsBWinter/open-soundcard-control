@@ -74,20 +74,28 @@ function send(id, values) {
 async function flush() {
   if (sending) return;
   sending = true;
-  while (pending.size) {
-    const [id, call] = pending.entries().next().value;
-    pending.delete(id);
-    try {
-      const result = await call();
-      showError(null);
-      if (!pending.size) accept(result);
-    } catch (error) {
-      showError(error);
-      // Show what the card really has, not what was asked for.
-      if (snapshot) accept(snapshot);
+  try {
+    while (pending.size) {
+      const [id, call] = pending.entries().next().value;
+      pending.delete(id);
+      try {
+        const result = await call();
+        showError(null);
+        if (!pending.size) accept(result);
+      } catch (error) {
+        console.error(id, error);
+        showError(String(error));
+        // Show what the card really has, not what was asked for.
+        if (snapshot) accept(snapshot);
+      }
     }
+  } catch (error) {
+    // A fault in drawing the page must not block every later change.
+    console.error(error);
+    showError(String(error));
+  } finally {
+    sending = false;
   }
-  sending = false;
 }
 
 /** The page's structure; when it changes, updating in place is not enough. */
@@ -514,6 +522,34 @@ function headphoneGain(impedance) {
   return gains[limits.filter((limit) => impedance >= limit).length] ?? null;
 }
 
+/** The loudest peak allowed unless the user chooses another, in dB SPL. */
+const DEFAULT_LIMIT = 100;
+
+/** The loudest peak at full volume per gain, as text (e.g. "103 dB SPL on
+ *  Low, 107 on Normal"), or null without what it needs. */
+function peaksAtFullVolume(sensitivity, unit, ohms) {
+  const { volts, gains } = snapshot.headphones;
+  if (!(sensitivity > 0) || !volts.length) return null;
+  const atOneVolt = unit === "db_per_v" ? sensitivity
+    : ohms > 0 ? sensitivity + 10 * Math.log10(1000 / ohms) : null;
+  if (atOneVolt === null) return null;
+  const peaks = volts.map((v) => Math.round(atOneVolt + 20 * Math.log10(v)));
+  if (!gains.length || gains.length !== volts.length) return `${Math.max(...peaks)} dB SPL`;
+  const short = (gain) => gain.replace(/\s*\(.*\)$/, "");
+  return peaks.map((peak, i) => `${peak}${i ? "" : " dB SPL"} on ${short(gains[i])}`).join(", ");
+}
+
+/** What the volume limit of the headphone in use does now. */
+function limitText() {
+  const limit = snapshot.headphones?.limit;
+  if (!limit) return "";
+  const db = (value) => value.toFixed(1).replace("-", "−");
+  return limit.cap < 0
+    ? `Volume limit: full volume would reach ${limit.peak} dB SPL, so the volume stays at ` +
+      `${db(limit.cap)} dB or lower for peaks of ${limit.limit} dB.`
+    : `Volume limit: full volume reaches ${limit.peak} dB SPL, within the limit of ${limit.limit} dB.`;
+}
+
 function useHeadphone(name) {
   queue("headphone", async () => {
     let { snapshot: next, raise } = await invoke("use_headphone", { name, raise: false });
@@ -535,9 +571,20 @@ function useHeadphone(name) {
 function editHeadphone(original, filled = null) {
   const { items, bands: labels } = snapshot.headphones;
   const saved = items.find((h) => h.name === original);
+  // A curve from AutoEQ brings no impedance, sensitivity or limit: those of
+  // the headphone it replaces stay.
   const item = filled
-    ? { ...filled, impedance: filled.impedance ?? saved?.impedance ?? null }
-    : saved ?? { name: "", impedance: null, preamp: 0, bands: labels.map(() => 0) };
+    ? {
+      ...filled,
+      impedance: filled.impedance ?? saved?.impedance ?? null,
+      sensitivity: filled.sensitivity ?? saved?.sensitivity ?? null,
+      unit: filled.sensitivity != null ? filled.unit : saved?.unit ?? "db_per_mw",
+      limit: saved?.limit ?? filled.limit,
+    }
+    : saved ?? {
+      name: "", impedance: null, preamp: 0, bands: labels.map(() => 0),
+      sensitivity: null, unit: "db_per_mw", limit: DEFAULT_LIMIT,
+    };
   const number = (label, value) => {
     const input = el("input", {
       type: "number", min: "-12", max: "12", step: "0.1", value: String(value),
@@ -558,8 +605,29 @@ function editHeadphone(original, filled = null) {
       ? `Gain for this impedance: ${tidy(gain)}.`
       : "Without an impedance the gain stays as it is.";
   };
-  impedance.oninput = gainText;
+  const sensitivity = $("headphone-sensitivity");
+  const unit = $("headphone-unit");
+  const limit = $("headphone-limit");
+  sensitivity.value = item.sensitivity ?? "";
+  unit.value = item.unit ?? "db_per_mw";
+  limit.value = item.limit ?? DEFAULT_LIMIT;
+  $("headphone-limit-fields").hidden = !snapshot.headphones.volts.length;
+  const limitHelp = () => {
+    const peaks = peaksAtFullVolume(Number(sensitivity.value), unit.value, Number(impedance.value));
+    $("headphone-limit-text").textContent = !(Number(sensitivity.value) > 0)
+      ? "Without a sensitivity there is no limit. Find it in the headphone's specifications."
+      : !peaks
+        ? "dB/mW needs the impedance above."
+        : `At full volume the loudest peak would be ${peaks}. While this headphone is in use, the ` +
+          `app keeps the volume low enough for ${Number(limit.value) || DEFAULT_LIMIT} dB, also when ` +
+          "the volume is raised elsewhere.";
+  };
+  impedance.oninput = () => { gainText(); limitHelp(); };
+  sensitivity.oninput = limitHelp;
+  unit.onchange = limitHelp;
+  limit.oninput = limitHelp;
   gainText();
+  limitHelp();
 
   const dialog = $("headphone");
   dialog.returnValue = "cancel";
@@ -573,6 +641,9 @@ function editHeadphone(original, filled = null) {
       impedance: ohms > 0 ? ohms : null,
       preamp: Number(preamp.input.value) || 0,
       bands: bands.map((band) => Number(band.input.value) || 0),
+      sensitivity: Number(sensitivity.value) > 0 ? Number(sensitivity.value) : null,
+      unit: unit.value,
+      limit: Number(limit.value) || DEFAULT_LIMIT,
     };
     queue("headphone", () => invoke("save_headphone", { original: original ?? null, headphone }));
   }, { once: true });
@@ -659,11 +730,20 @@ function headphonesPage() {
     "aria-label": "Headphone in use",
     onchange: () => useHeadphone(select.value || null),
   }, el("option", { value: "" }, "None"), ...items.map((h) => el("option", { value: h.name }, h.name)));
-  updaters.set("headphone-in-use", () => { select.value = snapshot.headphones.in_use ?? ""; });
+  const limit = el("p", { class: "help" });
+  updaters.set("headphone-in-use", () => {
+    select.value = snapshot.headphones.in_use ?? "";
+    limit.textContent = limitText();
+    limit.hidden = !limit.textContent;
+  });
   const rows = items.map((h) => {
     const gain = headphoneGain(h.impedance);
-    const details = [h.impedance ? `${h.impedance} Ω` : null, gain ? `gain ${tidy(gain)}` : null]
-      .filter(Boolean).join(", ");
+    const unit = h.unit === "db_per_v" ? "dB/V" : "dB/mW";
+    const details = [
+      h.impedance ? `${h.impedance} Ω` : null,
+      gain ? `gain ${tidy(gain)}` : null,
+      h.sensitivity && snapshot.headphones.volts.length ? `${h.sensitivity} ${unit}, peaks up to ${h.limit} dB` : null,
+    ].filter(Boolean).join(", ");
     return el("li", { class: "profile" },
       el("span", { class: "name" }, h.name), el("span", { class: "state" }, details),
       el("div", { class: "choices" },
@@ -677,7 +757,8 @@ function headphonesPage() {
         `While the output is “${output}”, the equalizer plays this headphone's correction on top of ` +
         "your settings. The equalizer page keeps showing your settings. Putting one in use also sets " +
         "the gain its impedance needs, while the headphones play."),
-      el("div", { class: "row" }, el("div", { class: "head" }, el("span", {}, "Headphone")), select)),
+      el("div", { class: "row" }, el("div", { class: "head" }, el("span", {}, "Headphone")), select),
+      limit),
     el("section", { class: "group wide" },
       el("header", {}, el("h2", {}, "Your headphones")),
       el("p", { class: "help" }, "A correction curve per headphone, in dB per band, and its impedance."),
@@ -820,6 +901,8 @@ listen("headphone-gain", ({ payload: { name, gain } }) => askInTurn(async () => 
   );
   if (ok) queue("headphone", async () => (await invoke("use_headphone", { name, raise: true })).snapshot);
 }));
+listen("volume-limited", ({ payload: { headphone, limit } }) =>
+  notice(`Volume turned down: “${headphone}” is limited to peaks of ${limit} dB SPL.`));
 listen("profile-failed", ({ payload }) => showError(`Could not switch the profile: ${payload}`));
 listen("card-lost", ({ payload }) => showEmpty("The sound card is gone", payload));
 start();

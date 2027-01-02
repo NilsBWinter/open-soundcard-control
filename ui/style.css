@@ -196,6 +196,12 @@ dialog .help { margin: 0 0 14px; }
 .bands legend { color: var(--muted); font-size: 13px; padding: 0 4px; }
 #headphone-bands { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 8px; }
 #headphone-bands label span { display: block; color: var(--muted); font-size: 12px; margin-bottom: 2px; }
+.limit { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 18px; padding: 8px 12px 4px; }
+.limit[hidden] { display: none; }
+.limit legend { color: var(--muted); font-size: 13px; padding: 0 4px; }
+.sensitivity { display: flex; gap: 8px; align-items: flex-end; }
+.sensitivity .field { flex: 1; }
+.sensitivity select { margin-bottom: 8px; }
 
 @media (max-width: 760px) { body { grid-template-columns: 170px minmax(0, 1fr); } main { padding: 18px 16px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

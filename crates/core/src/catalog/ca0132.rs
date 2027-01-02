@@ -298,6 +298,7 @@ static AE5: Catalog = Catalog {
             "eq.band7", "eq.band8", "eq.band9",
         ],
         preamp: None,
+        preamp_ignored_on: &[],
         driver_preset: Some((PRESET_CONTROL, 0)),
         zero: 24,
         presets: super::CREATIVE_EQ_PRESETS,
@@ -325,5 +326,7 @@ static AE5: Catalog = Catalog {
     // from the real driver first (not recorded yet).
     headphones: None,
 };
+// No volume limit on Linux yet: `Headphones::limit` needs the voltages and
+// a volume control in dB.
 
 const PRESET_CONTROL: &str = "FX: Equalizer Preset Switch";

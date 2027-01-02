@@ -175,6 +175,10 @@ pub struct Equalizer {
     pub bands: &'static [&'static str],
     /// Feature id of the preamp, which presets may lower but never raise.
     pub preamp: Option<&'static str>,
+    /// Items of the output switch ([`Catalog::output`]) on which the driver
+    /// stores the preamp but does not apply it: there the mixer shifts all
+    /// bands by it instead.
+    pub preamp_ignored_on: &'static [i64],
     /// Control that selects a preset inside the driver, and its neutral item.
     pub driver_preset: Option<(&'static str, i64)>,
     /// Value of a band at 0 dB, with one step per dB. Only used for bands
@@ -230,6 +234,10 @@ pub struct Headphones {
     /// Feature id of the headphone gain, and the impedance in ohms from
     /// which each next item applies (e.g. `[32.0, 150.0]`).
     pub gain: Option<(&'static str, &'static [f64])>,
+    /// For the volume limit: the raw control of the output's volume in dB,
+    /// and the voltage (RMS) at full scale and full volume per gain item,
+    /// measured without load. `None` where nobody has measured the card.
+    pub limit: Option<(&'static str, &'static [f64])>,
 }
 
 /// A control written after a choice feature, with a value per choice.

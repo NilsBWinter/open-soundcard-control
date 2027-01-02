@@ -334,6 +334,7 @@ fn a_headphones_correction_is_added_but_not_shown() {
         impedance: Some(300.0),
         preamp: -2.3,
         bands,
+        ..Default::default()
     };
     mixer.save_headphone(None, headphone).unwrap();
     // Not in use yet: nothing changes.
@@ -396,6 +397,7 @@ fn switching_to_headphones_sets_the_gain_they_need() {
         impedance: Some(20.0),
         preamp: 0.0,
         bands: vec![0.0; 10],
+        ..Default::default()
     };
     mixer.save_headphone(None, headphone.clone()).unwrap();
     card.write(&output, &[1]).unwrap();
@@ -432,6 +434,7 @@ fn renaming_or_deleting_a_headphone_keeps_the_card_right() {
         impedance: None,
         preamp: 0.0,
         bands: vec![2.0; 10],
+        ..Default::default()
     };
     mixer.save_headphone(None, headphone.clone()).unwrap();
     mixer.use_headphone(Some("Old"), false).unwrap();
@@ -457,6 +460,139 @@ fn renaming_or_deleting_a_headphone_keeps_the_card_right() {
     ));
     mixer.delete_headphone("New").unwrap();
     assert_eq!(card.values("268435472.5"), [240]);
+}
+
+#[test]
+fn the_volume_stays_within_the_limit_of_the_headphone_in_use() {
+    let card = soundcore_with_equalizer();
+    let key = ControlKey::mixer("render:level");
+    let mut level = control("render:level", range(-9000, 0), &[0]);
+    level.scale = Some(Scale {
+        low: -90.0,
+        high: 0.0,
+        unit: "dB".into(),
+    });
+    card.controls.lock().unwrap().push(level);
+    let mut mixer = card.mixer();
+    // 100 dB/V at Normal gain (3.28 V): a 110.3 dB peak at full volume.
+    let headphone = crate::headphones::Headphone {
+        name: "Closed".into(),
+        impedance: Some(32.0),
+        bands: vec![0.0; 10],
+        sensitivity: Some(100.0),
+        unit: crate::headphones::Sensitivity::DbPerV,
+        ..Default::default()
+    };
+    mixer.save_headphone(None, headphone).unwrap();
+    // Not in use: the volume stays.
+    assert_eq!(card.values("render:level"), [0]);
+    mixer.use_headphone(Some("Closed"), false).unwrap();
+    let limit = mixer.snapshot().unwrap().headphones.unwrap().limit.unwrap();
+    assert_eq!((limit.peak, limit.limit), (110.3, 100.0));
+    assert_eq!(card.values("render:level"), [-1032]);
+
+    // Raised elsewhere: turned back down. Below the limit: left alone.
+    card.write(&key, &[-500]).unwrap();
+    assert!(mixer.keep_limit().unwrap().is_some());
+    assert_eq!(card.values("render:level"), [-1032]);
+    card.write(&key, &[-2000]).unwrap();
+    assert!(mixer.keep_limit().unwrap().is_none());
+    assert_eq!(card.values("render:level"), [-2000]);
+
+    // A higher gain (High, 5.41 V) lowers the volume as well.
+    card.write(&key, &[-1032]).unwrap();
+    mixer.set("headphone.gain", &[2]).unwrap();
+    assert_eq!(card.values("render:level"), [-1467]);
+
+    // The speakers have no limit.
+    card.write(&ControlKey::mixer("16777217.15"), &[1]).unwrap();
+    card.write(&key, &[0]).unwrap();
+    assert!(mixer.keep_limit().unwrap().is_none());
+    assert!(mixer
+        .snapshot()
+        .unwrap()
+        .headphones
+        .unwrap()
+        .limit
+        .is_none());
+}
+
+#[test]
+fn the_preamp_shifts_the_bands_where_the_driver_ignores_it() {
+    let card = soundcore_with_equalizer();
+    let output = ControlKey::mixer("16777217.15");
+    let mut mixer = card.mixer();
+    // On the speakers the AE-5 Plus stores the preamp but does not apply it.
+    card.write(&output, &[1]).unwrap();
+    mixer.set("eq.preamp", &[2]).unwrap();
+    assert!(mixer.keep_correction().unwrap());
+    assert_eq!(card.values("268435472.1"), [2]);
+    assert_eq!(card.values("268435472.2"), [140]);
+    // What the user set stays as it was.
+    assert_eq!(
+        (shown(&mixer, "eq.preamp"), shown(&mixer, "eq.band0")),
+        (2, 240)
+    );
+    // A band set now keeps the shift.
+    mixer.set("eq.band0", &[260]).unwrap();
+    assert_eq!(card.values("268435472.2"), [160]);
+    // On the headphones the driver's preamp works: no shift.
+    card.write(&output, &[0]).unwrap();
+    assert!(mixer.keep_correction().unwrap());
+    assert_eq!(card.values("268435472.2"), [260]);
+    assert_eq!(card.values("268435472.3"), [240]);
+    assert_eq!(card.values("268435472.1"), [2]);
+}
+
+#[test]
+fn each_output_gets_its_own_volume_back() {
+    let card = soundcore_with_equalizer();
+    let level = ControlKey::mixer("render:level");
+    let output = ControlKey::mixer("16777217.15");
+    let mut control = control("render:level", range(-9000, 0), &[-3000]);
+    control.scale = Some(Scale {
+        low: -90.0,
+        high: 0.0,
+        unit: "dB".into(),
+    });
+    card.controls.lock().unwrap().push(control);
+    let mut mixer = card.mixer();
+    // On headphones at -30 dB; the first call only looks.
+    mixer.follow_volume().unwrap();
+    card.write(&output, &[1]).unwrap();
+    mixer.follow_volume().unwrap();
+    // The speakers have no volume yet: it stays, and the user raises it.
+    assert_eq!(card.values("render:level"), [-3000]);
+    card.write(&level, &[-500]).unwrap();
+    mixer.follow_volume().unwrap();
+    // Back on headphones: their -30 dB, and the speakers' -5 dB later.
+    card.write(&output, &[0]).unwrap();
+    mixer.follow_volume().unwrap();
+    assert_eq!(card.values("render:level"), [-3000]);
+    card.write(&output, &[1]).unwrap();
+    mixer.follow_volume().unwrap();
+    assert_eq!(card.values("render:level"), [-500]);
+
+    // Never above the headphone's limit (-10.3 dB at Normal gain), even
+    // if the saved volume is higher: raised before one was in use.
+    card.write(&output, &[0]).unwrap();
+    mixer.follow_volume().unwrap();
+    card.write(&level, &[-100]).unwrap();
+    mixer.follow_volume().unwrap();
+    card.write(&output, &[1]).unwrap();
+    mixer.follow_volume().unwrap();
+    let headphone = crate::headphones::Headphone {
+        name: "Closed".into(),
+        bands: vec![0.0; 10],
+        sensitivity: Some(100.0),
+        unit: crate::headphones::Sensitivity::DbPerV,
+        ..Default::default()
+    };
+    mixer.save_headphone(None, headphone).unwrap();
+    mixer.use_headphone(Some("Closed"), false).unwrap();
+    card.write(&output, &[0]).unwrap();
+    mixer.follow_volume().unwrap();
+    assert_eq!(card.values("render:level"), [-1032]);
 }
 
 #[test]
