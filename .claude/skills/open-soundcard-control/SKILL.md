@@ -349,8 +349,11 @@ external strip needs a patched driver. Details: OpenRGB merge request !3658, clo
   `wanted_correction` shifts every band by the user's preamp (same InCard mechanism as a headphone correction, so
   the page shows the user's values). `App::change` runs `keep_correction` and `follow_volume` after every
   command. Band + shift is clamped at ±24 dB.
-- 2027-01-02: The driver refuses the side speakers' levels (`level.side_*`, 0x80004005) with Stereo or 5.1; the
-  app should grey them out (open).
+- 2027-01-02: The driver refuses the side speakers' levels (`level.side_*`, 0x80004005) with Stereo or 5.1.
+  `Catalog::feature_applies` (features, choice, items) marks a speaker's level, delay, polarity and "small"
+  switch as applying only with the configurations that have that speaker (center 5.1; subwoofer 2.1/4.1/5.1;
+  rear 4.0/4.1/5.1; sides never on the AE-5 Plus). `FeatureView::applies` greys the row out (inert) in the UI;
+  profiles skip such features. An unknown item (-1) counts as applying.
 - 2027-01-02: 4d tested by the user: limit (DT 770 PRO 32 Ω, 96 dB/mW, limit 100 dB -> cap -21.3 dB at Normal),
   volume per output, preamp shift on speakers. The user's speakers are passive: on the line out they stay quiet,
   so speaker tests wait for a power amplifier (never the headphone jack: made for >= 16 Ω).

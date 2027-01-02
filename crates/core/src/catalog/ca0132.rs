@@ -322,6 +322,7 @@ static AE5: Catalog = Catalog {
     presets: &[],
     linked: &[],
     applies_with: &[],
+    feature_applies: &[],
     // Needs the item order of "Output Select" and "AE-5: Headphone Gain"
     // from the real driver first (not recorded yet).
     headphones: None,

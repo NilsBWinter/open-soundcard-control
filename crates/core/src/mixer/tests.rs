@@ -254,6 +254,30 @@ fn speaker_setup_is_chosen_by_name_but_written_as_a_mask() {
 }
 
 #[test]
+fn a_speakers_settings_only_apply_in_setups_with_that_speaker() {
+    let card = soundcore();
+    for id in ["268435712.3", "268435712.7"] {
+        card.controls
+            .lock()
+            .unwrap()
+            .push(control(id, range(0, 400), &[200]));
+    }
+    let mixer = card.mixer();
+    let applies = |mixer: &Mixer, id: &str| {
+        let snapshot = mixer.snapshot().unwrap();
+        let levels = group(&snapshot, "levels");
+        levels.features.iter().find(|f| f.id == id).unwrap().applies
+    };
+    // 5.1 has a center but, like every AE-5 Plus setup, no side speakers.
+    assert!(applies(&mixer, "level.center"));
+    assert!(!applies(&mixer, "level.side_left"));
+    assert!(!mixer.applies("level.side_left"));
+    mixer.set("speakers.layout", &[0]).unwrap();
+    assert!(!applies(&mixer, "level.center"));
+    assert!(mixer.applies("level.front_left"));
+}
+
+#[test]
 fn stereo_also_sets_the_channel_layout_as_sound_blaster_command_does() {
     let card = soundcore();
     let mixer = card.mixer();

@@ -95,6 +95,7 @@ main { padding: 22px 26px 32px; overflow-y: auto; }
 .group .help { color: var(--muted); font-size: 13px; margin-top: 2px; }
 .group .needs { color: var(--accent); font-size: 13px; margin-top: 6px; }
 .group.idle .body { opacity: 0.55; }
+.inapplicable { opacity: 0.4; }
 .row { margin-top: 12px; }
 .row.inline { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .row .head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 4px; }

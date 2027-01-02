@@ -68,6 +68,9 @@ pub struct FeatureView {
     pub unit: Unit,
     pub scale: Option<Scale>,
     pub confirm_increase: bool,
+    /// False while it does nothing, such as a speaker's level in a speaker
+    /// setup without that speaker.
+    pub applies: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -221,6 +224,7 @@ impl Mixer {
                             kind: control.kind,
                             values: control.values,
                             writable: control.writable,
+                            applies: true,
                         })
                     })
                     .collect();
@@ -244,6 +248,8 @@ impl Mixer {
                 });
             }
         }
+
+        self.mark_applies(&mut sections);
 
         let equalizer = self
             .catalog
@@ -316,6 +322,58 @@ impl Mixer {
                 self.card.write(&key, &written)
             }
         }
+    }
+
+    /// Whether a choice's current item (shown position) lets `items` apply.
+    /// An item the catalog does not know counts as applying.
+    fn item_applies(item: i64, items: &[i64]) -> bool {
+        item < 0 || items.contains(&item)
+    }
+
+    /// Marks the features that do nothing with the current choices.
+    fn mark_applies(&self, sections: &mut [SectionView]) {
+        let Some(catalog) = self.catalog else { return };
+        let value = |sections: &[SectionView], id: &str| {
+            sections
+                .iter()
+                .flat_map(|section| &section.groups)
+                .flat_map(|group| &group.features)
+                .find(|feature| feature.id == id)
+                .and_then(|feature| feature.values.first().copied())
+        };
+        for rule in catalog.feature_applies {
+            let Some(item) = value(sections, rule.choice) else {
+                continue;
+            };
+            if Self::item_applies(item, rule.items) {
+                continue;
+            }
+            let features = sections
+                .iter_mut()
+                .flat_map(|section| &mut section.groups)
+                .flat_map(|group| &mut group.features);
+            for feature in features.filter(|f| rule.features.contains(&f.id.as_str())) {
+                feature.applies = false;
+            }
+        }
+    }
+
+    /// Whether feature `id` does anything with the current choices.
+    pub(super) fn applies(&self, id: &str) -> bool {
+        let Some(catalog) = self.catalog else {
+            return true;
+        };
+        catalog
+            .feature_applies
+            .iter()
+            .filter(|rule| rule.features.contains(&id))
+            .all(|rule| match self.presented(rule.choice) {
+                Ok((_, control)) => control
+                    .values
+                    .first()
+                    .is_none_or(|item| Self::item_applies(*item, rule.items)),
+                Err(_) => true,
+            })
     }
 
     /// Writes the controls linked to a choice; returns whether any changed.
@@ -730,6 +788,7 @@ fn raw_feature(control: RawControl) -> FeatureView {
         unit: Unit::Auto,
         scale: control.scale,
         confirm_increase: false,
+        applies: true,
     }
 }
 

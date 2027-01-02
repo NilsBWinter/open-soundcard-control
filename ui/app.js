@@ -249,6 +249,19 @@ function row(f) {
     el("div", { class: "head" }, el("span", {}, f.label)), choice(f, f.label));
 }
 
+/** A feature's row, greyed out and locked while it does nothing, such as a
+ *  speaker's level in a speaker setup without that speaker. */
+function applyingRow(f) {
+  const node = row(f);
+  updaters.set(`applies:${f.id}`, () => {
+    const applies = feature(f.id)?.applies ?? true;
+    node.classList.toggle("inapplicable", !applies);
+    node.inert = !applies;
+    node.title = applies ? "" : "Does nothing with the current settings.";
+  });
+  return node;
+}
+
 // ------------------------------------------------------------------ pages
 
 function group(g) {
@@ -270,7 +283,7 @@ function group(g) {
     with_,
     el("div", { class: "body" },
       g.presets ? groupPresets(g) : null,
-      ...g.features.filter((f) => f !== main).map(row)));
+      ...g.features.filter((f) => f !== main).map(applyingRow)));
   updaters.set(`group:${g.id}`, () => {
     const blocked = needs != null && !feature(g.requires).values[0];
     if (needs) needs.hidden = !blocked;
