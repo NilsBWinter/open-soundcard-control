@@ -38,6 +38,15 @@ impedance (raising it asks first). Curves can be entered by hand or found among 
 [AutoEQ](https://github.com/jaakkopasanen/AutoEq): the app fetches AutoEQ's list when you search and
 keeps it for a week.
 
+With a headphone's sensitivity (dB/mW or dB/V, from its specifications) the app also limits how
+loud it can get: the loudest peak, 100 dB SPL unless you choose another. It works this out from
+the card's output voltage at each gain, measured on the AE-5 Plus, and keeps the Windows volume low
+enough while that headphone is in use, also when the volume is raised elsewhere. As Windows has one
+volume for both outputs, the app remembers the volume of each output and puts it back after a
+switch. On the speakers output the AE-5 Plus driver ignores the equalizer preamp, so there the app
+shifts all bands by it instead. A speaker's level, delay and polarity are greyed out while the
+speaker setup has no such speaker.
+
 ## Build
 
 Needs [Rust](https://rustup.rs). There is no Node.js or other frontend tooling.
